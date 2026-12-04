@@ -128,13 +128,13 @@ ost-manager.exe uninstall
 Steam 自身的文件（`steamclient64.dll`、`steamui.dll`、`userdata`）始终来自真实的 Steam 目录，但工具**写入**的内容都跟随一个数据根目录：`opensteamtool.toml`、`config\lua`、日志、元数据缓存以及 `bin\diversion64.dll`。
 
 - 默认数据根目录：`ost-manager.exe` 所在的文件夹——便携版 `ost` 因此表现得就像身在 Steam 里，却不往 Steam 写任何东西。若把管理器放进 Steam 目录，数据根目录就是 Steam 目录。
-- `--data-dir <路径>` 可覆盖它；每次安装都会在其中创建 `config\lua`。
+- `--data-dir <路径>` 可覆盖它；每次安装都会在其中创建 `config\lua`。若覆盖后的数据根目录与发布目录不同，`install` 会把随包附带的基础元数据复制到 `<数据根>\opensteamtool\`（缓存中已有的文件永远优先）。
 - 热注入（`inject`、`watch`）无法改变已在运行的 Steam 的环境，因此管理器把数据根目录写入 `HKCU\Software\OpenSteamTool\ConfigDir`，载荷在加载时读取它。IFEO 加载器还会把 `OST_CONFIG_DIR` 传给由它启动的 Steam，该变量优先级更高。
 
 ### 步骤
 
 1. 运行 `build.bat`（或手动构建，见 [构建](#构建)）。
-2. 把 `OpenSteamTool.dll` 和你选定的加载器复制到 Steam 根目录（与 `steam.exe` 同级）。
+2. 把 `OpenSteamTool.dll` 和你选定的加载器复制到 Steam 根目录（与 `steam.exe` 同级）。发布包中还有一个 `opensteamtool\` 目录，内含最近发布的基础元数据，建议一并复制，这样 Steam 更新后的首次启动就能基于真实旧版本推导，而不是只靠内置列表（见 [Steam 版本兼容性](#steam-版本兼容性)）。
 3. 启动 Steam。`<Steam>\opensteamtool\` 下的 `main.log` 能确认加载链是否生效（仅 Debug 构建）。
 4. 把 Lua 脚本放入 `<Steam>\config\lua\`。
 
@@ -144,8 +144,8 @@ Steam 自身的文件（`steamclient64.dll`、`steamui.dll`、`userdata`）始�
 |---|---|
 | `<Steam>\opensteamtool.toml` | 可选配置（见 [配置参考](#配置参考)） |
 | `<Steam>\opensteamtool\*.log` | 各模块日志，仅 Debug 构建 |
-| `<Steam>\opensteamtool\pattern\<component>\<sha256>.toml` | `steamclient64.dll` 与 `steamui.dll` 的特征文件缓存 |
-| `<Steam>\opensteamtool\ipc\steamclient\<sha256>.toml` | IPC 描述文件缓存 |
+| `<Steam>\opensteamtool\pattern\<component>\<sha256>.toml` | `steamclient64.dll` 与 `steamui.dll` 的特征文件缓存；发布包附带最近八次构建作为种子 |
+| `<Steam>\opensteamtool\ipc\steamclient\<sha256>.toml` | IPC 描述文件缓存；发布包附带最近八次构建作为种子 |
 | `<Steam>\bin\diversion64.dll` | 用于隔离的 `steamclient64.dll` 副本 |
 | `<Steam>\cloud_redirect.dll` | 可选的 CloudRedirect 载荷（`[cloud]`） |
 
@@ -423,6 +423,10 @@ OpenSteamTool 不再内置字节特征签名。每次启动时它会计算 `stea
 4. **维护中的 fork** — `matheeshapathirana/OpenSteamTool` 的 `pattern` / `ipc` 分支，用于本仓库尚未收录的构建。
 5. **原始跟踪器** — `huanyuejue/steam-monitor`（`main/{channel}/{component}/{sha256}.toml`）。
 6. **本地推导** — 所有来源都没有该构建时，会基于缓存的旧版本加内置基线推导 pattern 与 IPC 元数据，针对已加载的 DLL 校验后写入缓存。推导出的文件每次启动都会重新向镜像确认，一旦上游发布就会被替换。可用 `[remote] auto_derive = false` 关闭。
+
+发布包会在 `opensteamtool\pattern\steamclient`、`opensteamtool\pattern\steamui` 和 `opensteamtool\ipc\steamclient` 中附带各组件最近八次已发布的构建——正是缓存本身的布局，并按各构建的发布时间设置文件时间，加载器因此会认定最新那份为“上一版本”。把该目录复制进数据根目录后，即便是全新安装，或缓存里只有当前这一份构建，也能基于真实的近期构建推导，而不是只靠内置列表。缓存中已有的文件永远不会被覆盖，随包文件也会随着新构建入缓存自然过期。
+
+链条下游的行为完全一致：每个组件最多解析八份缓存构建，签名取自所有这些版本，最新一份提供期望的 RVA 偏移，任何在所有基线中都不存在的名字会被报告而不是猜测。
 
 无论来源如何，每个 pattern 条目在使用前都会针对已加载的 DLL 校验：RVA 必须是真实的函数起点，且签名必须在该处匹配。无效条目会被重新推导或丢弃，绝不会被盲目调用。IPC 的 funcHash 会与 `steamclient64.dll` 中的包装函数交叉核对，不一致时以推导值为准。
 

@@ -44,6 +44,35 @@ jobs:
           Copy-Item build\tools\Debug\ost-manager.exe build\Debug
           Copy-Item build\tools\Debug\ost-loader.exe build\Debug
 
+      # The payload derives metadata for Steam builds upstream has not published
+      # yet from the TOMLs of earlier builds found in its cache. Ship the newest
+      # published pattern/ipc files inside the product folders (as
+      # opensteamtool\<channel>\<component>\<sha256>.toml, the cache layout), so a
+      # fresh install or a cleared cache still starts from real baselines instead
+      # of the built-in list alone. Full history is fetched because the file
+      # order comes from the commit that added each TOML.
+      - name: Check out the pattern metadata branch
+        uses: actions/checkout@v4
+        with:
+          ref: pattern
+          path: metadata/pattern
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check out the ipc metadata branch
+        uses: actions/checkout@v4
+        with:
+          ref: ipc
+          path: metadata/ipc
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Bundle metadata baselines into the product folders
+        shell: pwsh
+        run: |
+          ./tools/bundle_baselines.ps1 -PatternRepo metadata/pattern -IpcRepo metadata/ipc -Out build/Release
+          ./tools/bundle_baselines.ps1 -PatternRepo metadata/pattern -IpcRepo metadata/ipc -Out build/Debug
+
       - uses: actions/upload-artifact@v4
         with:
           name: OpenSteamTool-Release

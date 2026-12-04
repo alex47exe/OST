@@ -128,13 +128,13 @@ Options: `--steam-dir <path>`, `--payload <path>`, `--data-dir <path>`, `--resta
 Steam's own files (`steamclient64.dll`, `steamui.dll`, `userdata`) always come from the real Steam folder, but everything the tool **writes** follows a data root: `opensteamtool.toml`, `config\lua`, the logs, the metadata caches and `bin\diversion64.dll`.
 
 - Default data root: the folder holding `ost-manager.exe` — so a portable `ost` behaves exactly as if it sat inside Steam without writing into Steam. When the manager is placed inside Steam, the data root is Steam itself.
-- `--data-dir <path>` overrides it; `config\lua` is created there on every install.
+- `--data-dir <path>` overrides it; `config\lua` is created there on every install. When the override moves the data root away from the release folder, `install` copies the bundled metadata baselines into `<data-dir>\opensteamtool\` (existing cache files always win).
 - Hot injection (`inject`, `watch`) cannot change the environment of an already running Steam, so the manager publishes the data root in `HKCU\Software\OpenSteamTool\ConfigDir` and the payload reads it on attach. The IFEO loader additionally passes `OST_CONFIG_DIR` to the Steam it starts, which takes precedence.
 
 ### Steps
 
 1. Run `build.bat` (or build manually, see [Building](#building)).
-2. Copy `OpenSteamTool.dll` and the loader you chose into the Steam root directory (next to `steam.exe`).
+2. Copy `OpenSteamTool.dll` and the loader you chose into the Steam root directory (next to `steam.exe`). Release packages also contain an `opensteamtool\` folder with the newest published metadata — copy it along so the first launch after a Steam update starts from real baselines instead of the built-in list (see [Steam version compatibility](#steam-version-compatibility)).
 3. Start Steam. A `main.log` under `<Steam>\opensteamtool\` confirms the loader chain worked (Debug builds only).
 4. Add your Lua scripts to `<Steam>\config\lua\`.
 
@@ -144,8 +144,8 @@ Steam's own files (`steamclient64.dll`, `steamui.dll`, `userdata`) always come f
 |---|---|
 | `<Steam>\opensteamtool.toml` | Optional configuration (see [Configuration reference](#configuration-reference)) |
 | `<Steam>\opensteamtool\*.log` | Per-module logs, Debug builds only |
-| `<Steam>\opensteamtool\pattern\<component>\<sha256>.toml` | Cached signature files for `steamclient64.dll` and `steamui.dll` |
-| `<Steam>\opensteamtool\ipc\steamclient\<sha256>.toml` | Cached IPC descriptors |
+| `<Steam>\opensteamtool\pattern\<component>\<sha256>.toml` | Cached signature files for `steamclient64.dll` and `steamui.dll`; the release ships the newest eight builds as seeds |
+| `<Steam>\opensteamtool\ipc\steamclient\<sha256>.toml` | Cached IPC descriptors; the release ships the newest eight builds as seeds |
 | `<Steam>\bin\diversion64.dll` | Shadow copy of `steamclient64.dll` used for isolation |
 | `<Steam>\cloud_redirect.dll` | Optional CloudRedirect payload (`[cloud]`) |
 
@@ -423,6 +423,10 @@ Lookup order (first launch after a Steam update, when the cache is cold):
 4. **Maintained fork** — the `pattern` and `ipc` branches of `matheeshapathirana/OpenSteamTool`, for builds this repository does not have yet.
 5. **Original tracker** — `huanyuejue/steam-monitor` (`main/{channel}/{component}/{sha256}.toml`).
 6. **Local derivation** — when no source has the build, pattern and IPC metadata are derived from cached earlier builds plus a built-in baseline, validated against the loaded DLL and written to the cache. Derived files are re-checked against the mirrors on each launch, so a published copy replaces them. Disable with `[remote] auto_derive = false`.
+
+The release packages ship the newest eight published builds of each component inside `opensteamtool\pattern\steamclient`, `opensteamtool\pattern\steamui` and `opensteamtool\ipc\steamclient` — the cache layout itself, stamped with each build's publish time so the loader treats the newest one as "the previous build". Copying that folder into the data root means even a fresh install, or one whose cache holds nothing but the current build, derives from real recent builds instead of the built-in list alone. Existing cache entries are never overwritten, and the shipped files age out on their own as newer builds are cached.
+
+Everything down the chain works the same way: up to eight cached builds per component are parsed, signatures are carried forward from all of them, the newest one supplies the expected RVA deltas, and a name that exists in no baseline at all is reported rather than guessed.
 
 Whatever the source, every pattern entry is checked against the loaded DLL before use: its RVA must be a real function start and its signature must match there. Invalid entries are re-derived or dropped, never called blindly. IPC hashes are cross-checked against the wrappers in `steamclient64.dll` and corrected if they disagree.
 

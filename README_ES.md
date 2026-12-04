@@ -128,13 +128,13 @@ Opciones: `--steam-dir <ruta>`, `--payload <ruta>`, `--data-dir <ruta>`, `--rest
 Los archivos propios de Steam (`steamclient64.dll`, `steamui.dll`, `userdata`) siempre salen de la carpeta real de Steam, pero todo lo que la herramienta **escribe** sigue una raíz de datos: `opensteamtool.toml`, `config\lua`, los registros, las cachés de metadatos y `bin\diversion64.dll`.
 
 - Raíz de datos por defecto: la carpeta donde está `ost-manager.exe`, así un `ost` portátil se comporta como si estuviera dentro de Steam sin escribir en Steam. Si el gestor se coloca dentro de Steam, la raíz es Steam.
-- `--data-dir <ruta>` la sobrescribe; `config\lua` se crea ahí en cada instalación.
+- `--data-dir <ruta>` la sobrescribe; `config\lua` se crea ahí en cada instalación. Cuando la sobrescritura aleja la raíz de datos de la carpeta de la release, `install` copia allí las bases de metadatos incluidas en `<raíz>\opensteamtool\` (los archivos ya presentes en la caché siempre ganan).
 - La inyección en caliente (`inject`, `watch`) no puede cambiar el entorno de un Steam ya en ejecución, así que el gestor publica la raíz de datos en `HKCU\Software\OpenSteamTool\ConfigDir` y el payload la lee al cargarse. El cargador IFEO además pasa `OST_CONFIG_DIR` al Steam que inicia, y ese valor tiene prioridad.
 
 ### Pasos
 
 1. Ejecuta `build.bat` (o compila manualmente, ver [Compilación](#compilación)).
-2. Copia `OpenSteamTool.dll` y el cargador elegido al directorio raíz de Steam (junto a `steam.exe`).
+2. Copia `OpenSteamTool.dll` y el cargador elegido al directorio raíz de Steam (junto a `steam.exe`). Los paquetes de release también incluyen una carpeta `opensteamtool\` con los metadatos publicados más recientes: cópiala igualmente para que el primer inicio tras una actualización de Steam derive desde bases reales en vez de la lista integrada (ver [Compatibilidad de versiones de Steam](#compatibilidad-de-versiones-de-steam)).
 3. Inicia Steam. Un archivo `main.log` en `<Steam>\opensteamtool\` confirma que la cadena de carga funcionó (solo compilaciones Debug).
 4. Añade tus scripts Lua a `<Steam>\config\lua\`.
 
@@ -144,8 +144,8 @@ Los archivos propios de Steam (`steamclient64.dll`, `steamui.dll`, `userdata`) s
 |---|---|
 | `<Steam>\opensteamtool.toml` | Configuración opcional (ver [Referencia de configuración](#referencia-de-configuración)) |
 | `<Steam>\opensteamtool\*.log` | Registros por módulo, solo compilaciones Debug |
-| `<Steam>\opensteamtool\pattern\<component>\<sha256>.toml` | Caché de firmas de `steamclient64.dll` y `steamui.dll` |
-| `<Steam>\opensteamtool\ipc\steamclient\<sha256>.toml` | Caché de descriptores IPC |
+| `<Steam>\opensteamtool\pattern\<component>\<sha256>.toml` | Caché de firmas de `steamclient64.dll` y `steamui.dll`; la release incluye las ocho compilaciones más recientes como semilla |
+| `<Steam>\opensteamtool\ipc\steamclient\<sha256>.toml` | Caché de descriptores IPC; la release incluye las ocho compilaciones más recientes como semilla |
 | `<Steam>\bin\diversion64.dll` | Copia sombra de `steamclient64.dll` usada para el aislamiento |
 | `<Steam>\cloud_redirect.dll` | Carga opcional de CloudRedirect (`[cloud]`) |
 
@@ -423,6 +423,10 @@ Orden de búsqueda (primer inicio tras una actualización de Steam, con la cach�
 4. **Fork mantenido** — las ramas `pattern` e `ipc` de `matheeshapathirana/OpenSteamTool`, para compilaciones que este repositorio aún no tiene.
 5. **Rastreador original** — `huanyuejue/steam-monitor` (`main/{channel}/{component}/{sha256}.toml`).
 6. **Derivación local** — cuando ninguna fuente tiene la compilación, los metadatos de pattern e IPC se derivan de compilaciones anteriores en caché más una base integrada, se validan contra la DLL cargada y se escriben en la caché. Los archivos derivados se vuelven a comprobar contra los espejos en cada inicio, de modo que una copia publicada los reemplaza. Se desactiva con `[remote] auto_derive = false`.
+
+Los paquetes de release incluyen las ocho compilaciones publicadas más recientes de cada componente dentro de `opensteamtool\pattern\steamclient`, `opensteamtool\pattern\steamui` y `opensteamtool\ipc\steamclient` —el propio formato de la caché—, fechadas con el momento de publicación de cada compilación para que el cargador trate la más nueva como «la compilación anterior». Copiar esa carpeta en la raíz de datos hace que incluso una instalación nueva, o una cuya caché solo tiene la compilación actual, derive desde compilaciones reales recientes en vez de la lista integrada. Las entradas ya presentes en la caché nunca se sobrescriben, y los archivos incluidos van caducando solos a medida que se cachean compilaciones nuevas.
+
+Todo lo que hay más abajo en la cadena funciona igual: se analizan hasta ocho compilaciones en caché por componente, las firmas se arrastran desde todas ellas, la más nueva aporta los deltas de RVA esperados y un nombre que no existe en ninguna base se informa en lugar de adivinarse.
 
 Sea cual sea la fuente, cada entrada de pattern se comprueba contra la DLL cargada antes de usarse: su RVA debe ser un inicio de función real y su firma debe coincidir allí. Las entradas inválidas se vuelven a derivar o se descartan, nunca se llaman a ciegas. Los hashes de IPC se contrastan con los wrappers de `steamclient64.dll` y se corrigen si no coinciden.
 

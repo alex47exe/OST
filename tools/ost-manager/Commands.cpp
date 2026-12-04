@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 
 namespace ost {
@@ -70,6 +71,69 @@ void PublishRuntimePaths(const Options* options, const std::wstring& steamDir,
         LogInfo(L"tool data root: " + dataRoot + L" (config\\lua created)");
     } else {
         LogInfo(L"tool data root: " + dataRoot);
+    }
+}
+
+// The release ships the newest published metadata as
+// opensteamtool\<channel>\<component>\<sha256>.toml next to the payload, which is
+// the exact layout the cache scan uses. Seeding it into the data root lets a
+// fresh install (or one whose cache only holds the current build) derive from
+// real recent builds instead of the built-in baseline list alone.
+// Entries are keyed by the DLL sha and never change, so an existing file wins.
+void SeedBundledMetadata(const Options& options, const std::wstring& steamDir,
+                         const std::wstring& payloadPath) {
+    if (payloadPath.empty()) return;
+    const std::wstring sourceRoot =
+        (std::filesystem::path(payloadPath).parent_path() / L"opensteamtool").wstring();
+    if (!DirectoryExists(sourceRoot)) return;
+
+    const std::wstring dataRoot = RuntimeDataRoot(options, steamDir);
+    if (dataRoot.empty()) return;
+    const std::filesystem::path targetRoot = std::filesystem::path(dataRoot) / L"opensteamtool";
+    if (IEquals(sourceRoot, targetRoot.wstring())) return;   // extracted in place: already the cache
+
+    size_t copied = 0;
+    size_t skipped = 0;
+    size_t failed = 0;
+    std::error_code ec;
+    for (std::filesystem::recursive_directory_iterator it(sourceRoot, ec), end;
+         !ec && it != end; it.increment(ec)) {
+        if (!it->is_regular_file()) continue;
+        if (it->path().extension() != L".toml") continue;
+        std::error_code relEc;
+        const auto relative = std::filesystem::relative(it->path(), sourceRoot, relEc);
+        if (relEc || relative.empty()) continue;
+
+        const std::filesystem::path destination = targetRoot / relative;
+        if (FileExists(destination.wstring())) { ++skipped; continue; }
+        if (options.dryRun) { ++copied; continue; }
+
+        std::wstring error;
+        if (!EnsureDirectory(destination.parent_path().wstring()) ||
+            !CopyFileInto(it->path().wstring(), destination.wstring(), false, error)) {
+            LogWarn(L"could not seed bundled metadata " + destination.wstring() + L": " + error);
+            ++failed;
+            continue;
+        }
+        ++copied;
+    }
+
+    if (options.dryRun) {
+        if (copied > 0) {
+            LogInfo(L"dry run: would seed " + std::to_wstring(copied) +
+                    L" bundled metadata file(s) into " + targetRoot.wstring());
+        }
+        return;
+    }
+    if (copied > 0) {
+        LogInfo(L"seeded " + std::to_wstring(copied) + L" bundled metadata file(s) into " +
+                targetRoot.wstring() +
+                (skipped ? L" (" + std::to_wstring(skipped) + L" already cached)" : L""));
+    } else if (skipped > 0) {
+        LogDetail(L"bundled metadata already cached (" + std::to_wstring(skipped) + L" file(s))");
+    }
+    if (failed > 0) {
+        LogWarn(L"could not seed " + std::to_wstring(failed) + L" bundled metadata file(s)");
     }
 }
 
@@ -294,6 +358,10 @@ int InstallProxy(const Options& options, ProxyKind kind, const std::wstring& ste
         }
     }
 
+    // Seed before the dry-run return so a dry run reports it too; the cache is
+    // content-addressed, so doing it ahead of the deploy is harmless.
+    SeedBundledMetadata(options, steamDir, payload);
+
     if (options.dryRun) {
         LogInfo(L"dry run: would deploy proxy '" + ProxyKindName(kind) + L"' into " + steamDir);
         return 0;
@@ -347,6 +415,7 @@ int CmdInstallIfeo(const Options& options, bool rootMode) {
     LogDetail(L"steam: " + steamDir);
     LogDetail(L"loader: " + loader);
     LogDetail(L"payload: " + payload + L" (" + std::to_wstring(FileSize(payload)) + L" bytes)");
+    SeedBundledMetadata(options, steamDir, payload);
     if (options.dryRun) {
         LogInfo(std::wstring(L"dry run: would install the ") + (rootMode ? L"Steam-root" : L"portable") +
                 L" IFEO loader for " + payload);
