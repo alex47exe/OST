@@ -407,7 +407,7 @@ Denuvo 识别依次尝试：入口点特征、段内 `DENUVO` 字样，最后回
 
 | 键 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
-| `sources` | 数组 | `[]` | 有序的元数据来源，替换内置链。每项可以是内置名（`gh-proxy`、`github-raw`、`jsdelivr`、`fork`、`upstream`）、包含 `{channel}`、`{component}` 与 `{sha256}` 的 URL 模板，或仓库表：`{ repo = "owner/name", via = ["gh-proxy", "gh-raw", "jsdelivr"], branch = "{channel}", path = "{component}/{sha256}.toml" }`。`via` 默认为 `["gh-proxy", "gh-raw"]`；未知传输方式或名字会被忽略并告警 |
+| `sources` | 数组 | `[]` | 有序的元数据来源，替换内置链。每项可以是仓库表——`{ repo = "owner/name", via = ["gh-proxy", "gh-raw", "jsdelivr"], branch = "{channel}", path = "{component}/{sha256}.toml" }`——或包含 `{channel}`、`{component}` 与 `{sha256}` 的 URL 模板。没有仓库简称：owner/repo 与传输方式一律写明。`via` 默认为 `["gh-proxy", "gh-raw"]`；未知传输方式会被忽略并告警 |
 | `pattern.sources` | 数组 | `[]` | `[remote.pattern]` — 仅用于 `pattern` 通道的来源，覆盖该通道的 `sources` |
 | `ipc.sources` | 数组 | `[]` | `[remote.ipc]` — 仅用于 `ipc` 通道的来源，覆盖该通道的 `sources` |
 | `url_template` | string | 未设置 | 旧的单镜像写法，必须包含 `{channel}`、`{component}` 与 `{sha256}`。仅在没有任何 `sources` 生效时使用；缺少占位符时回退到内置链，而不是关闭远端下载 |
@@ -439,7 +439,7 @@ OpenSteamTool 不再内置字节特征签名。每次启动时它会计算 `stea
 
 ### 使用不同的镜像
 
-`[remote] sources` 是一个有序列表，会替换内置链。每项可以是内置名、包含 `{channel}`、`{component}` 与 `{sha256}` 的 URL 模板，或按传输方式展开的仓库表。先响应的来源优先；404 则换下一个。
+`[remote] sources` 是一个有序列表，会替换内置链。每项可以是按传输方式展开的仓库表，或包含 `{channel}`、`{component}` 与 `{sha256}` 的 URL 模板。没有仓库简称：owner/repo 与传输方式都要写明，顺序就是字面顺序。先响应的来源优先；404 则换下一个。
 
 ```toml
 [remote]
@@ -463,7 +463,7 @@ sources = [{ repo = "someuser/ipc-only", branch = "main", path = "{channel}/{com
 
 不设置 `sources` 时保持内置链：本仓库（gh-proxy，然后直连）、jsDelivr、维护分支、原始采集仓库。`order` 仍然用于交换该链的前两项；旧的 `url_template` 在没有任何 `sources` 生效时仍作为单来源覆盖。
 
-发布打包器同样接受仓库写法：`tools\bundle_baselines.ps1 -PatternSources "alex47exe/OST@pattern,huanyuejue/steam-monitor@main:pattern"`，磁盘上没有的会自动克隆。
+发布打包器对随包基线采用同样的思路：`tools\bundle_baselines.ps1 -Sources "alex47exe/OST@{channel},huanyuejue/steam-monitor@main:{channel}"`，磁盘上没有的 `owner/repo@ref[:subdir]` 会自动克隆，`{channel}` 展开为 `pattern`/`ipc`，而 `-PatternSources`/`-IpcSources` 可让每个通道使用各自的顺序。
 
 ## 日志与故障排查
 

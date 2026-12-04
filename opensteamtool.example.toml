@@ -145,23 +145,18 @@ enabled = false
 # and `ipc` branches of this repository (gh-proxy / GitHub raw), the jsDelivr
 # mirror, the maintained fork, then the original steam-monitor tracker.
 #
-# sources is an ordered list and replaces that chain. Each entry is either a
-# built-in name or a full URL template with all three placeholders
-# {channel}, {component} and {sha256}. Unknown entries are ignored with a
-# warning; duplicates are collapsed; the first source that answers wins.
-#   "gh-proxy"    → this repository through gh-proxy.com
-#   "github-raw"  → this repository, GitHub raw direct
-#   "jsdelivr"    → jsDelivr mirror of this repository
-#   "fork"        → matheeshapathirana/OpenSteamTool
-#   "upstream"    → huanyuejue/steam-monitor (original tracker)
-#
-# Any owner/repo can publish the metadata; pick the transports per repo.
-# Transports: gh-raw, gh-proxy, jsdelivr (default: ["gh-proxy", "gh-raw"]).
-# branch defaults to {channel}, path to {component}/{sha256}.toml.
+# sources is an ordered list and replaces that chain. There are no repo
+# shorthands: every entry names the owner/repo and the transports to use, so the
+# order is exactly what you read. Transports: gh-raw, gh-proxy, jsdelivr
+# (default: ["gh-proxy", "gh-raw"]). branch defaults to {channel}, path to
+# {component}/{sha256}.toml. URL templates with {channel}, {component} and
+# {sha256} are also accepted. Unknown entries are ignored with a warning,
+# duplicates collapse, and the first source that answers wins.
 # sources = [
 #   { repo = "alex47exe/OST",                    via = ["gh-proxy", "gh-raw"] },
+#   { repo = "alex47exe/OST",                    via = ["jsdelivr"] },
 #   { repo = "matheeshapathirana/OpenSteamTool", via = ["gh-raw"] },
-#   { repo = "someuser/mirror",                  via = ["jsdelivr"] },
+#   { repo = "huanyuejue/steam-monitor",         branch = "main", path = "{channel}/{component}/{sha256}.toml", via = ["gh-raw"] },
 #   "https://mirror.example/{channel}/{component}/{sha256}.toml",
 # ]
 #

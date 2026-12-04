@@ -46,14 +46,7 @@ namespace {
         for (auto&& node : entries) {
             if (auto text = node.value<std::string>()) {
                 if (text->empty()) continue;
-                if (MetadataSources::HasPlaceholders(*text)) {
-                    out.push_back(MetadataSources::MakeTemplate(*text));
-                } else {
-                    MetadataSources::Source source;
-                    source.kind = MetadataSources::Source::Kind::Name;
-                    source.value = *text;
-                    out.push_back(std::move(source));
-                }
+                out.push_back(MetadataSources::MakeTemplate(*text));
                 continue;
             }
 

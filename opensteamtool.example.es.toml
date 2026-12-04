@@ -146,23 +146,18 @@ enabled = false
 # las ramas `pattern` e `ipc` de este repositorio (gh-proxy / GitHub raw), el espejo
 # jsDelivr, el fork mantenido y, por último, el rastreador steam-monitor original.
 #
-# sources es una lista ordenada que reemplaza esa cadena. Cada entrada es un nombre
-# integrado o una plantilla de URL completa con los tres marcadores {channel},
+# sources es una lista ordenada que reemplaza esa cadena. No hay alias de repos:
+# cada entrada escribe owner/repo y los transportes a usar, así el orden es
+# exactamente el que se lee. Transportes: gh-raw, gh-proxy, jsdelivr
+# (por defecto ["gh-proxy", "gh-raw"]). branch por defecto es {channel}, path es
+# {component}/{sha256}.toml; también se aceptan plantillas de URL con {channel},
 # {component} y {sha256}. Las entradas desconocidas se ignoran con un aviso, los
 # duplicados se colapsan y gana la primera fuente que responde.
-#   "gh-proxy"    → este repositorio mediante gh-proxy.com
-#   "github-raw"  → este repositorio, GitHub raw directo
-#   "jsdelivr"    → espejo jsDelivr de este repositorio
-#   "fork"        → matheeshapathirana/OpenSteamTool
-#   "upstream"    → huanyuejue/steam-monitor (rastreador original)
-#
-# Cualquier owner/repo puede publicar los metadatos; elige los transportes por repo.
-# Transportes: gh-raw, gh-proxy, jsdelivr (por defecto ["gh-proxy", "gh-raw"]).
-# branch por defecto es {channel}, path es {component}/{sha256}.toml.
 # sources = [
 #   { repo = "alex47exe/OST",                    via = ["gh-proxy", "gh-raw"] },
+#   { repo = "alex47exe/OST",                    via = ["jsdelivr"] },
 #   { repo = "matheeshapathirana/OpenSteamTool", via = ["gh-raw"] },
-#   { repo = "someuser/mirror",                  via = ["jsdelivr"] },
+#   { repo = "huanyuejue/steam-monitor",         branch = "main", path = "{channel}/{component}/{sha256}.toml", via = ["gh-raw"] },
 #   "https://mirror.example/{channel}/{component}/{sha256}.toml",
 # ]
 #

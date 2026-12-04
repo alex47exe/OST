@@ -407,7 +407,7 @@ Ejemplos localizados con claves y valores idénticos: [`opensteamtool.example.to
 
 | Clave | Tipo | Predeterminado | Notas |
 |---|---|---|---|
-| `sources` | array | `[]` | Fuentes de metadatos ordenadas; reemplazan la cadena integrada. Cada entrada es un nombre integrado (`gh-proxy`, `github-raw`, `jsdelivr`, `fork`, `upstream`), una plantilla de URL con `{channel}`, `{component}` y `{sha256}`, o una tabla de repositorio: `{ repo = "owner/name", via = ["gh-proxy", "gh-raw", "jsdelivr"], branch = "{channel}", path = "{component}/{sha256}.toml" }`. `via` por defecto es `["gh-proxy", "gh-raw"]`; los transportes o nombres desconocidos se ignoran con un aviso |
+| `sources` | array | `[]` | Fuentes de metadatos ordenadas; reemplazan la cadena integrada. Cada entrada es una tabla de repositorio — `{ repo = "owner/name", via = ["gh-proxy", "gh-raw", "jsdelivr"], branch = "{channel}", path = "{component}/{sha256}.toml" }` — o una plantilla de URL con `{channel}`, `{component}` y `{sha256}`. No hay alias de repos: owner/repo y los transportes siempre se escriben. `via` por defecto es `["gh-proxy", "gh-raw"]`; los transportes desconocidos se ignoran con un aviso |
 | `pattern.sources` | array | `[]` | `[remote.pattern]` — fuentes solo para el canal `pattern`; sustituyen a `sources` en ese canal |
 | `ipc.sources` | array | `[]` | `[remote.ipc]` — fuentes solo para el canal `ipc`; sustituyen a `sources` en ese canal |
 | `url_template` | string | sin definir | Espejo único heredado; debe contener `{channel}`, `{component}` y `{sha256}`. Solo se usa cuando no aplica ningún `sources`; si le faltan los marcadores se usa la cadena integrada en lugar de desactivar la descarga |
@@ -439,7 +439,7 @@ También puedes colocar el descriptor manualmente en la caché como `<sha256>.to
 
 ### Uso de un espejo diferente
 
-`[remote] sources` es una lista ordenada que reemplaza la cadena integrada. Cada entrada es un nombre integrado, una plantilla de URL con `{channel}`, `{component}` y `{sha256}`, o una tabla de repositorio que se expande a una URL por transporte. Gana la primera fuente que responde; un 404 pasa a la siguiente.
+`[remote] sources` es una lista ordenada que reemplaza la cadena integrada. Cada entrada es una tabla de repositorio que se expande a una URL por transporte, o una plantilla de URL con `{channel}`, `{component}` y `{sha256}`. No hay alias de repos: el owner/repo y los transportes se escriben, así el orden es exactamente el que se lee. Gana la primera fuente que responde; un 404 pasa a la siguiente.
 
 ```toml
 [remote]
@@ -463,7 +463,7 @@ Transportes: `gh-raw` (`raw.githubusercontent.com/{repo}/{branch}/{path}`), `gh-
 
 Sin `sources` se mantiene la cadena integrada: este repositorio (gh-proxy y luego directo), jsDelivr, el fork mantenido y el rastreador original. `order` sigue intercambiando las dos primeras de esa cadena, y el heredado `url_template` se sigue aceptando como espejo único cuando no aplica ningún `sources`.
 
-El empaquetador de releases acepta especificaciones de repositorio en el mismo espíritu: `tools\bundle_baselines.ps1 -PatternSources "alex47exe/OST@pattern,huanyuejue/steam-monitor@main:pattern"`, clonando lo que no esté ya en disco.
+El empaquetador de releases aplica la misma idea a las bases incluidas: `tools\bundle_baselines.ps1 -Sources "alex47exe/OST@{channel},huanyuejue/steam-monitor@main:{channel}"` clona (`owner/repo@ref[:subdir]`) lo que no esté ya en disco, `{channel}` se expande a `pattern`/`ipc`, y `-PatternSources`/`-IpcSources` dan a cada canal su propio orden.
 
 ## Registro y solución de problemas
 

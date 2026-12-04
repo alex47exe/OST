@@ -51,17 +51,18 @@ jobs:
       # fresh install or a cleared cache still starts from real baselines instead
       # of the built-in list alone.
       #
-      # Sources are given as owner/repo@ref[:subdir] in priority order: this
-      # repository, the maintained fork, then the original tracker (whose channel
-      # lives in a subdirectory). A source that cannot be fetched only narrows the
-      # bundle, it does not fail the release.
+      # One ordered list serves both channels: {channel} expands to pattern/ipc.
+      # Each entry is owner/repo@ref[:subdir] - this repository, the maintained
+      # fork, then the original tracker, whose channel lives in a subdirectory.
+      # A source that cannot be fetched only narrows the bundle; it never fails
+      # the release. Use -PatternSources / -IpcSources for a different order per
+      # channel.
       - name: Bundle metadata baselines into the product folders
         shell: pwsh
         run: |
-          $pattern = 'alex47exe/OST@pattern,matheeshapathirana/OpenSteamTool@pattern,huanyuejue/steam-monitor@main:pattern'
-          $ipc = 'alex47exe/OST@ipc,matheeshapathirana/OpenSteamTool@ipc,huanyuejue/steam-monitor@main:ipc'
-          ./tools/bundle_baselines.ps1 -PatternSources $pattern -IpcSources $ipc -Out build/Release
-          ./tools/bundle_baselines.ps1 -PatternSources $pattern -IpcSources $ipc -Out build/Debug
+          $sources = 'alex47exe/OST@{channel},matheeshapathirana/OpenSteamTool@{channel},huanyuejue/steam-monitor@main:{channel}'
+          ./tools/bundle_baselines.ps1 -Sources $sources -Out build/Release
+          ./tools/bundle_baselines.ps1 -Sources $sources -Out build/Debug
 
       - uses: actions/upload-artifact@v4
         with:

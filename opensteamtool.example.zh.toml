@@ -136,22 +136,17 @@ enabled = false
 # （gh-proxy / GitHub raw）、jsDelivr 镜像、维护中的 fork、最后是原始
 # steam-monitor 跟踪器。
 #
-# sources 是一个有序列表，会替换上面这条链。每项可以是内置名，也可以是
-# 包含全部三个占位符 {channel}、{component}、{sha256} 的完整 URL 模板。
-# 未知项会被忽略并告警，重复项会合并，先响应的来源优先。
-#   "gh-proxy"    → 本仓库，经 gh-proxy.com
-#   "github-raw"  → 本仓库，GitHub raw 直连
-#   "jsdelivr"    → 本仓库的 jsDelivr 镜像
-#   "fork"        → matheeshapathirana/OpenSteamTool
-#   "upstream"    → huanyuejue/steam-monitor（原始采集仓库）
-#
-# 任何 owner/repo 都可以发布元数据，每个仓库可单独选择传输方式。
+# sources 是一个有序列表，会替换上面这条链。没有仓库简称：每项都写明
+# owner/repo 以及要使用的传输方式，顺序就是字面顺序。
 # 传输方式：gh-raw、gh-proxy、jsdelivr（默认 ["gh-proxy", "gh-raw"]）。
-# branch 默认 {channel}，path 默认 {component}/{sha256}.toml。
+# branch 默认 {channel}，path 默认 {component}/{sha256}.toml；
+# 也接受包含 {channel}、{component}、{sha256} 的 URL 模板。
+# 未知项会被忽略并告警，重复项会合并，先响应的来源优先。
 # sources = [
 #   { repo = "alex47exe/OST",                    via = ["gh-proxy", "gh-raw"] },
+#   { repo = "alex47exe/OST",                    via = ["jsdelivr"] },
 #   { repo = "matheeshapathirana/OpenSteamTool", via = ["gh-raw"] },
-#   { repo = "someuser/mirror",                  via = ["jsdelivr"] },
+#   { repo = "huanyuejue/steam-monitor",         branch = "main", path = "{channel}/{component}/{sha256}.toml", via = ["gh-raw"] },
 #   "https://mirror.example/{channel}/{component}/{sha256}.toml",
 # ]
 #

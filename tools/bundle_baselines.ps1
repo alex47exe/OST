@@ -4,14 +4,14 @@
     Bundles the newest published pattern / IPC metadata into a product folder.
 
 .DESCRIPTION
-    Copies the newest <Count> TOMLs per component out of the configured source
-    roots into <Out>\opensteamtool\<channel>\<component>\.
+    Copies the newest <Count> TOMLs per component out of the configured sources
+    into <Out>\opensteamtool\<channel>\<component>\.
 
-    Source order is explicit: entries are merged in the order given, the first
-    source that has a given build wins, and selection is by the commit that
-    added each file (git log --diff-filter=A), not by directory order. Point it
-    at this repository's branches, the maintained fork and the original tracker
-    to widen the baseline set.
+    Source order is explicit and may differ per channel. Entries are merged in
+    the order given, the first source that has a given build wins, and selection
+    is by the commit that added each file (git log --diff-filter=A), not by
+    directory order. Point it at this repository's branches, the maintained fork
+    and the original tracker to widen the baseline set - or at any mirror.
 
     That is exactly the layout RemoteToml::ReadOtherCached() scans, so the
     payload finds the files as ordinary cache entries without any code change:
@@ -29,23 +29,25 @@
     The target folders are cleared first, so re-running the packaging step is
     idempotent and stale files from an earlier run cannot linger.
 
+.PARAMETER Sources
+    Ordered sources shared by both channels. An entry is an existing directory
+    containing <component>/, or a repo spec owner/repo[@ref][:subdir] cloned on
+    demand (full history, no blobs - the add-commit time orders the bundle).
+    {channel} in a spec is expanded per channel, so one list serves both.
+    Earlier entries win when a build exists in several sources.
+
 .PARAMETER PatternSources
-    Ordered roots for the pattern channel. Each entry is either an existing
-    directory that contains steamclient/ and steamui/, or a repo spec
-    owner/repo[@ref][:subdir] that is cloned on demand (full history, no blobs -
-    the add-commit time is what orders the bundle). For this repository and the
-    maintained fork the ref is the branch pattern/ipc; for the original tracker
-    it is main plus the :pattern / :ipc subdirectory. Earlier entries win when a
-    build exists in several sources.
+    Per-channel override for the pattern channel (same syntax). Use it when the
+    pattern and ipc channels should come from different repos or a different order.
 
 .PARAMETER IpcSources
-    Ordered roots for the ipc channel (steamclient/ only), same rules.
+    Per-channel override for the ipc channel (steamclient/ only), same syntax.
 
 .PARAMETER PatternRepo
-    Legacy single-source switch for the pattern channel; prepended to PatternSources.
+    Legacy single-source switch for the pattern channel; prepended to the lists.
 
 .PARAMETER IpcRepo
-    Legacy single-source switch for the ipc channel; prepended to IpcSources.
+    Legacy single-source switch for the ipc channel; prepended to the lists.
 
 .PARAMETER Out
     Product folder (for example build\Release). Files land under Out\opensteamtool.
@@ -59,11 +61,12 @@
 #>
 [CmdletBinding()]
 param(
-    # Ordered source roots for the pattern channel and the ipc channel. A source
-    # root is any directory that contains <component>/ (steamclient, steamui);
-    # for this repository and the maintained fork that is the root of the
-    # pattern/ipc branch checkout, for the original tracker it is <checkout>/pattern
-    # and <checkout>/ipc. Earlier entries win when the same build exists twice.
+    # Ordered sources shared by both channels. Entries are existing directories,
+    # or repo specs owner/repo[@ref][:subdir]; {channel} and {component} in a
+    # spec are expanded per channel, so one list can serve both. A channel list
+    # below replaces this one for that channel.
+    [string[]] $Sources = @(),
+    # Per-channel overrides, same syntax, for a different order per channel.
     [string[]] $PatternSources = @(),
     [string[]] $IpcSources = @(),
     # Legacy single-source switches; prepended to the lists above.
@@ -80,10 +83,15 @@ $ErrorActionPreference = 'Stop'
 if ($PatternRepo) { $PatternSources = @($PatternRepo) + $PatternSources }
 if ($IpcRepo) { $IpcSources = @($IpcRepo) + $IpcSources }
 # `pwsh -File` passes "-Sources a,b" as one token, so accept comma-joined lists.
-$PatternSources = @($PatternSources | ForEach-Object { $_ -split ',' } |
-    ForEach-Object { $_.Trim() } | Where-Object { $_ })
-$IpcSources = @($IpcSources | ForEach-Object { $_ -split ',' } |
-    ForEach-Object { $_.Trim() } | Where-Object { $_ })
+function Split-SourceList([string[]] $List) {
+    return @($List | ForEach-Object { $_ -split ',' } |
+        ForEach-Object { $_.Trim() } | Where-Object { $_ })
+}
+$Sources = Split-SourceList $Sources
+$PatternSources = Split-SourceList $PatternSources
+$IpcSources = Split-SourceList $IpcSources
+if (-not $PatternSources) { $PatternSources = $Sources }
+if (-not $IpcSources) { $IpcSources = $Sources }
 if (-not $PatternSources) { $PatternSources = @('metadata/pattern') }
 if (-not $IpcSources) { $IpcSources = @('metadata/ipc') }
 
@@ -218,27 +226,38 @@ if (-not (Test-Path -LiteralPath $outRoot)) {
     New-Item -ItemType Directory -Path $outRoot -Force | Out-Null
 }
 
-$patternRoots = @($PatternSources | ForEach-Object { Resolve-RepoRoot -Path $_ -CloneRoot $CloneDir } | Where-Object { $_ })
-$ipcRoots = @($IpcSources | ForEach-Object { Resolve-RepoRoot -Path $_ -CloneRoot $CloneDir } | Where-Object { $_ })
-if ($patternRoots.Count -eq 0) {
-    Write-Warning "no pattern metadata source found: $($PatternSources -join ', ')"
-}
-if ($ipcRoots.Count -eq 0) {
-    Write-Warning "no ipc metadata source found: $($IpcSources -join ', ')"
+# Sources are resolved per channel after {channel} expansion, so one shared list
+# can serve both channels while still allowing a per-channel order.
+$resolvedRoots = @{}
+function Get-ChannelRoots([string] $channel, [string[]] $list) {
+    if ($resolvedRoots.ContainsKey($channel)) { return $resolvedRoots[$channel] }
+
+    $roots = @()
+    foreach ($entry in $list) {
+        $expanded = $entry.Replace('{channel}', $channel)
+        $root = Resolve-RepoRoot -Path $expanded -CloneRoot $CloneDir
+        if ($root) { $roots += $root }
+    }
+    if ($roots.Count -eq 0) {
+        Write-Warning "no $channel metadata source found: $($list -join ', ')"
+    }
+    $resolvedRoots[$channel] = $roots
+    return $roots
 }
 
 $targets = @(
-    @{ Channel = 'pattern'; Component = 'steamclient'; Roots = $patternRoots },
-    @{ Channel = 'pattern'; Component = 'steamui'; Roots = $patternRoots },
-    @{ Channel = 'ipc'; Component = 'steamclient'; Roots = $ipcRoots }
+    @{ Channel = 'pattern'; Component = 'steamclient'; Sources = $PatternSources },
+    @{ Channel = 'pattern'; Component = 'steamui'; Sources = $PatternSources },
+    @{ Channel = 'ipc'; Component = 'steamclient'; Sources = $IpcSources }
 )
 
 $bundled = 0
 foreach ($target in $targets) {
+    $roots = @(Get-ChannelRoots -channel $target.Channel -list $target.Sources)
     $seen = @{}                  # file name -> candidate; the first source that has it wins
     $contributors = 0
 
-    foreach ($root in $target.Roots) {
+    foreach ($root in $roots) {
         $sourceDir = Join-Path $root $target.Component
         if (-not (Test-Path -LiteralPath $sourceDir -PathType Container)) {
             Write-Verbose "$($target.Channel)/$($target.Component): no folder in $root"

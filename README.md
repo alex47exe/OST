@@ -407,7 +407,7 @@ Localized examples with identical keys and values: [`opensteamtool.example.toml`
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
-| `sources` | array | `[]` | Ordered metadata sources, replacing the built-in chain. Each entry is a built-in name (`gh-proxy`, `github-raw`, `jsdelivr`, `fork`, `upstream`), a URL template with `{channel}`, `{component}` and `{sha256}`, or a repo table: `{ repo = "owner/name", via = ["gh-proxy", "gh-raw", "jsdelivr"], branch = "{channel}", path = "{component}/{sha256}.toml" }`. `via` defaults to `["gh-proxy", "gh-raw"]`; unknown transports/names are ignored with a warning |
+| `sources` | array | `[]` | Ordered metadata sources, replacing the built-in chain. Each entry is a repo table — `{ repo = "owner/name", via = ["gh-proxy", "gh-raw", "jsdelivr"], branch = "{channel}", path = "{component}/{sha256}.toml" }` — or a URL template with `{channel}`, `{component}` and `{sha256}`. There are no repo shorthands: owner/repo and transports are always written out. `via` defaults to `["gh-proxy", "gh-raw"]`; unknown transports are ignored with a warning |
 | `pattern.sources` | array | `[]` | `[remote.pattern]` — sources for the `pattern` channel only; overrides `sources` for it |
 | `ipc.sources` | array | `[]` | `[remote.ipc]` — sources for the `ipc` channel only; overrides `sources` for it |
 | `url_template` | string | unset | Legacy single mirror; must contain `{channel}`, `{component}` and `{sha256}`. Used only when no `sources` apply — if it lacks the placeholders the built-in chain is used instead of disabling remote fetch |
@@ -439,7 +439,7 @@ You can also place a descriptor manually in the cache directory as `<sha256>.tom
 
 ### Using different mirrors
 
-`[remote] sources` is an ordered list and replaces the built-in chain. Each entry is a built-in name, a full URL template containing `{channel}`, `{component}` and `{sha256}`, or a repo table that expands to one URL per transport. The first source that answers wins; a 404 moves to the next.
+`[remote] sources` is an ordered list and replaces the built-in chain. Each entry is a repo table that expands to one URL per transport, or a URL template containing `{channel}`, `{component}` and `{sha256}`. There are no repository shorthands — the owner/name and the transports are written out, so the order is exactly what the file says. The first source that answers wins; a 404 moves to the next.
 
 ```toml
 [remote]
@@ -463,7 +463,7 @@ Transports: `gh-raw` (`raw.githubusercontent.com/{repo}/{branch}/{path}`), `gh-p
 
 Leaving `sources` unset keeps the built-in chain: this repository (gh-proxy, then raw), jsDelivr, the maintained fork, the original tracker. `order` still flips the first two of that chain, and the legacy `url_template` is still honoured as a single-source override when no `sources` apply.
 
-The release packager accepts repo specs in the same spirit — `tools\bundle_baselines.ps1 -PatternSources "alex47exe/OST@pattern,huanyuejue/steam-monitor@main:pattern"` — cloning what is not already on disk.
+The release packager takes the same idea for the bundled baselines: `tools\bundle_baselines.ps1 -Sources "alex47exe/OST@{channel},huanyuejue/steam-monitor@main:{channel}"` clones (`owner/repo@ref[:subdir]`) whatever is not already on disk, `{channel}` expands to `pattern`/`ipc`, and `-PatternSources`/`-IpcSources` give a channel its own order.
 
 ## Logging and troubleshooting
 

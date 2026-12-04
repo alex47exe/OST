@@ -10,19 +10,22 @@
 // Ordered metadata source resolution for the pattern/IPC lookup.
 //
 // An entry of [remote] sources is one of:
-//   Name     - built-in shorthand: gh-proxy, github-raw, jsdelivr, fork, upstream
+//   Repo     - { repo = "owner/name", via = [...] }, expanded to one URL per
+//              transport (gh-raw, gh-proxy, jsdelivr)
 //   Template - full URL containing {channel}, {component} and {sha256}
-//   Repo     - "owner/name" plus the transports to use for it, expanded here
+//
+// There are no repository shorthands: the owner/name and the transports are
+// always written out, so the order is exactly what the file says.
 //
 // Header-only and free of runtime dependencies so the ordering rules can be
 // exercised on their own. The release packager uses the same repo vocabulary.
 namespace MetadataSources {
 
     struct Source {
-        enum class Kind { Name, Template, Repo };
+        enum class Kind { Template, Repo };
 
-        Kind kind = Kind::Name;
-        std::string value;                                // Name: shorthand, Template: URL
+        Kind kind = Kind::Template;
+        std::string value;                                // Template: URL
         std::string repo;                                 // Repo: "owner/name"
         std::string branch = "{channel}";                 // Repo: ref to read from
         std::string path = "{component}/{sha256}.toml";   // Repo: path below the ref
@@ -87,36 +90,22 @@ namespace MetadataSources {
         return s;
     }
 
-    // Built-in shorthand. `upstream` keeps the tracker's layout: the channel is a
-    // directory under `main` instead of a branch name.
-    inline bool SourceFromName(std::string_view name, Source& out) {
-        if (EqualsNoCase(name, "gh-proxy") || EqualsNoCase(name, "ghproxy")) {
-            out = MakeRepo(ProjectInfo::kRepo, "{channel}", "{component}/{sha256}.toml",
-                           {"gh-proxy"});
-            return true;
-        }
-        if (EqualsNoCase(name, "github-raw") || EqualsNoCase(name, "github") ||
-            EqualsNoCase(name, "raw")) {
-            out = MakeRepo(ProjectInfo::kRepo, "{channel}", "{component}/{sha256}.toml",
-                           {"gh-raw"});
-            return true;
-        }
-        if (EqualsNoCase(name, "jsdelivr")) {
-            out = MakeRepo(ProjectInfo::kRepo, "{channel}", "{component}/{sha256}.toml",
-                           {"jsdelivr"});
-            return true;
-        }
-        if (EqualsNoCase(name, "fork") || EqualsNoCase(name, "mat")) {
-            out = MakeRepo(ProjectInfo::kForkRepo, "{channel}", "{component}/{sha256}.toml",
-                           {"gh-raw"});
-            return true;
-        }
-        if (EqualsNoCase(name, "upstream") || EqualsNoCase(name, "tracker")) {
-            out = MakeRepo(ProjectInfo::kUpstreamRepo, "main",
-                           "{channel}/{component}/{sha256}.toml", {"gh-raw"});
-            return true;
-        }
-        return false;
+    // The default chain, spelled out with the same repo entries a user would
+    // write: this repository over gh-proxy then raw, its jsDelivr mirror, the
+    // maintained fork, and the original tracker (which keeps its own layout:
+    // the channel is a directory under `main`).
+    inline std::vector<Source> DefaultChain(bool githubFirst) {
+        const std::string localPath = "{component}/{sha256}.toml";
+        const char* localRepo = ProjectInfo::kRepo;
+
+        Source primary = MakeRepo(localRepo, "{channel}", localPath,
+                                  githubFirst ? std::vector<std::string>{"gh-raw", "gh-proxy"}
+                                              : std::vector<std::string>{"gh-proxy", "gh-raw"});
+        Source mirror = MakeRepo(localRepo, "{channel}", localPath, {"jsdelivr"});
+        Source fork = MakeRepo(ProjectInfo::kForkRepo, "{channel}", localPath, {"gh-raw"});
+        Source tracker = MakeRepo(ProjectInfo::kUpstreamRepo, "main",
+                                  "{channel}/{component}/{sha256}.toml", {"gh-raw"});
+        return {primary, mirror, fork, tracker};
     }
 
     inline std::string ExpandTransport(const Source& source, std::string_view transport) {
@@ -144,16 +133,6 @@ namespace MetadataSources {
 
     inline void ExpandSource(const Source& source, Resolved& out) {
         switch (source.kind) {
-        case Source::Kind::Template:
-            if (HasPlaceholders(source.value)) {
-                AddUnique(out.templates, source.value);
-            } else {
-                out.warnings.push_back(
-                    "ignoring [remote] source template '" + source.value +
-                    "': needs {channel}, {component} and {sha256}");
-            }
-            return;
-
         case Source::Kind::Repo: {
             if (!IsValidRepo(source.repo)) {
                 out.warnings.push_back("ignoring [remote] source repo '" + source.repo +
@@ -179,18 +158,18 @@ namespace MetadataSources {
             return;
         }
 
-        case Source::Kind::Name:
-        default: {
-            Source named;
-            if (!SourceFromName(source.value, named)) {
+        case Source::Kind::Template:
+        default:
+            if (HasPlaceholders(source.value)) {
+                AddUnique(out.templates, source.value);
+            } else {
                 out.warnings.push_back(
-                    "ignoring unknown [remote] source '" + source.value +
-                    "' (use a built-in name, owner/repo with via, or a URL template)");
-                return;
+                    "ignoring [remote] source '" + source.value +
+                    "': a string entry must be a URL template with {channel}, "
+                    "{component} and {sha256}; use { repo = \"owner/name\", via = [...] } "
+                    "for a repository");
             }
-            ExpandSource(named, out);
             return;
-        }
         }
     }
 
@@ -227,13 +206,7 @@ namespace MetadataSources {
         }
 
         const bool githubFirst = (order == "github-first");
-        const char* defaults[] = {"gh-proxy", "github-raw", "jsdelivr", "fork", "upstream"};
-        const char* reordered[] = {"github-raw", "gh-proxy", "jsdelivr", "fork", "upstream"};
-        for (const char* name : (githubFirst ? reordered : defaults)) {
-            Source source;
-            if (!SourceFromName(name, source)) continue;
-            ExpandSource(source, out);
-        }
+        for (const auto& source : DefaultChain(githubFirst)) ExpandSource(source, out);
         return out;
     }
 

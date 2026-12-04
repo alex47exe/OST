@@ -95,9 +95,9 @@ namespace Config {
     // Default: gh-proxy mirror first, GitHub direct connection as fallback; set "github-first" to swap the order;
     // the legacy value "jsdelivr-first" is still accepted and means gh-proxy-first
     inline std::string remoteOrder = "gh-proxy-first";
-    // Ordered metadata sources. Each entry is a built-in name (gh-proxy,
-    // github-raw, jsdelivr, fork, upstream), a full URL template, or a repo spec
-    // ({ repo = "owner/name", via = [...] }). Empty keeps the built-in chain.
+    // Ordered metadata sources, replacing the built-in chain. Each entry is a
+    // repo spec ({ repo = "owner/name", via = ["gh-proxy", "gh-raw"] }) or a URL
+    // template with {channel}/{component}/{sha256}; there are no repo shorthands.
     inline std::vector<MetadataSources::Source> remoteSources;
     // Per-channel overrides ([remote.pattern] / [remote.ipc]); empty inherits remoteSources.
     inline std::vector<MetadataSources::Source> remotePatternSources;
