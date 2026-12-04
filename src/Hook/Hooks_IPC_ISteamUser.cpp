@@ -53,12 +53,14 @@ namespace {
         if (PipeManager::DenuvoAuth::IsAuthorizedPipe(pipe)) {
             ticketSource = AppTicket::AppTicketSource::CredentialStoreOnly;
         } else if (PipeManager::DenuvoAuth::IsGamePipe(pipe)) {
-            // 窗口外的真游戏：D 加密这时看的是另一套校验，给伪造票。
+            // A real game outside the window: Denuvo is checking something else by now, so hand
+            // out a forged ticket.
             LOG_IPC_DEBUG("IClientUser::GetAppOwnershipTicketExtendedData: AppId={} not in authorization window, only forge available", appId);
             ticketSource = AppTicket::AppTicketSource::ForgeOnly;
         } else {
-            // 不是装在这个 Steam 库里的游戏进程，多半是外部工具在提取票据。
-            // 这类调用必须拿到 Steam 原生签发的票，伪造票会把它污染成假的。
+            // Not a game process installed in this Steam library, most likely an external tool
+            // extracting a ticket. Such calls must get a natively signed Steam ticket; a forged
+            // one would poison it into a fake.
             LOG_IPC_DEBUG("IClientUser::GetAppOwnershipTicketExtendedData: AppId={} external caller, keep native ticket", appId);
             return;
         }
@@ -105,9 +107,10 @@ namespace {
                       appId, hAsyncCall);
     }
 
-    // Steam 原生签发的加密票，为空表示这次没有。票里带着 D 加密真正需要的
-    // 授权信息，正版账号能拿到，纯假入库账号拿不到，所以必须趁正版账号运行时
-    // 抄一份进凭据库，切号后才有得用。
+    // The encrypted ticket Steam signed natively; empty means there was none this time. The
+    // ticket carries the authorization data Denuvo actually needs: a retail account can get it,
+    // a fake-license-only account cannot, so a copy must be taken while the retail account runs
+    // or there is nothing to use after an account switch.
     std::vector<uint8_t> TakeNativeEncryptedTicket(CUtlBuffer* pWrite)
     {
         if (!pWrite) return {};
@@ -129,9 +132,11 @@ namespace {
     {
         AppId_t appId = Hooks_Misc::ResolveAppId();
 
-        // Steam 自己给出票了，说明当前账号本来就有这个游戏的许可，响应里已经是
-        // 可用的票，原样放行；同时抄一份进凭据库供切号使用。
-        // 不要拿凭据库里的旧票替换它，那可能来自别的账号，和本次会话对不上。
+        // Steam produced a ticket itself, which means the current account already has a license
+        // for this game and the response already holds a usable ticket: pass it through as is and
+        // copy it into the credential store for account switches. Do not replace it with an older
+        // ticket from the credential store — that may come from another account and would not
+        // match this session.
         const std::vector<uint8_t> native = TakeNativeEncryptedTicket(pWrite);
         if (!native.empty()) {
             if (AppTicket::WriteEncryptedTicket(appId, native)) {

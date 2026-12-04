@@ -12,8 +12,9 @@ namespace PipeManager::DenuvoAuth {
     // not reached the end-authorization handshake.
     bool IsAuthorizedPipe(const CPipeClient* pipe);
 
-    // 这条管道背后的进程是不是真游戏（装在 Steam 库目录下的可执行文件）。
-    // 票据那边据此分流：真游戏才给伪造票，外部工具要拿 Steam 原生票。
+    // Whether the process behind this pipe is a real game (an executable installed under a Steam
+    // library folder). The ticket path branches on this: only real games get a forged ticket,
+    // external tools must receive Steam's native one.
     bool IsGamePipe(const CPipeClient* pipe);
 
 } // namespace PipeManager::DenuvoAuth

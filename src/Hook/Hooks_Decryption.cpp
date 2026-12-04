@@ -32,8 +32,9 @@ namespace {
             } catch (...) {
                 return got;
             }
-            // 把票的关键字段打出来：身份、签名偏移、总长。排查票据类问题时
-            // 光看长度分不出是哪一张，身份才是唯一能对上的线索。
+            // Log the key ticket fields: identity and signature offset. When diagnosing ticket
+            // problems the length alone cannot tell two tickets apart; the identity is the only
+            // clue that lines them up.
             if (got > 0 && Key && KeySize >= static_cast<uint32>(got) &&
                 static_cast<uint32>(got) >= AppTicket::kAppTicketSteamIdOffset + sizeof(uint64_t)) {
                 uint64_t loggedSid = 0;
@@ -45,10 +46,11 @@ namespace {
                 LOG_DECRYPTIONKEY_DEBUG("ConfigStore appticket '{}': ret={}", name, got);
             }
 
-            // Steam 手里这张票可能属于另一个账号（正版号跑过之后留下的），
-            // 而 D 加密会拿票里的身份和当前会话账号比对，不一致就直接拒绝。
-            // 切号时靠注册表里记的身份运行，所以把票里的身份也改成同一个，
-            // 两边对得上才能过票主校验。
+            // The ticket Steam holds may belong to another account (left behind by a retail copy
+            // that ran before), and Denuvo compares the identity inside the ticket with the
+            // current session account, rejecting any mismatch. After an account switch we run on
+            // the identity recorded in the registry, so rewrite the ticket's identity to the same
+            // value; only when the two agree does the ticket-owner check pass.
             if (got > 0 && Key && KeySize >= static_cast<uint32>(got) &&
                 static_cast<uint32>(got) >= AppTicket::kAppTicketSteamIdOffset + sizeof(uint64_t)) {
                 uint64_t ticketSid = 0;

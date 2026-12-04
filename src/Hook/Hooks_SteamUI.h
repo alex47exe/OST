@@ -35,7 +35,7 @@ namespace Hooks_SteamUI {
     // Cancels a queued removal when the app is added again before the UI drains it.
     void CancelRemoval(AppId_t appId);
 
-    // 新入库的 app 排进队列，等界面线程把它补进库里。
-    // 光改许可列表 Steam 不会自己重新扫一遍，得在界面线程上主动通知。
+    // Queue a newly added app so the UI thread can put it into the library.
+    // Changing the license list alone does not make Steam re-scan; it has to be told on the UI thread.
     void QueueAddition(AppId_t appId);
 }

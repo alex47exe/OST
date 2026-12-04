@@ -13,9 +13,10 @@ namespace {
     CAPTURE_THIS_FUNC(GetAppIDForCurrentPipe, AppId_t,      g_steamEngine,    void*);
     CAPTURE_THIS_FUNC(GetAppDataFromAppInfo,  int64,        g_pCAppInfoCache, void*, AppId_t, const char*, uint8*, int32);
 
-    // 本次启动的游戏 appid，SpawnProcess 命中时记下来。
-    // 启动游戏这件事只发生一次，比之后靠 GetAppIDForCurrentPipe 现查可靠：
-    // 那条路依赖 capture 就绪和管道状态，掉一次就再也拿不到值了。
+    // The AppId of the game launched this time, recorded when SpawnProcess hits.
+    // Launching a game happens only once, which makes this more reliable than looking it up
+    // later through GetAppIDForCurrentPipe: that path depends on the capture being ready and on
+    // pipe state, and a single miss means the value can never be obtained again.
     std::atomic<AppId_t> g_launchedAppId{0};
 
     // Assumes one game at a time.  Set by SpawnProcess VEH when -onlinefix
@@ -144,7 +145,7 @@ namespace Hooks_Misc {
     }
 
     void Uninstall() {
-        // 热重载后要重新记录，避免沿用上一轮启动的 appid。
+        // Record again after a hot reload instead of reusing the previous round's launched appid.
         g_launchedAppId.store(0, std::memory_order_relaxed);
         UNHOOK_BEGIN();
         UNINSTALL_HOOK(BuildSpawnEnvBlock);
@@ -174,9 +175,9 @@ namespace Hooks_Misc {
         const AppId_t piped = GetAppIDForCurrentPipeWrap();
         if (piped != 0) return piped;
 
-        // 管道查不到时退回启动时记下的 appid。带壳的 D 加密游戏在验票
-        // 阶段可能还没建立起可用的管道映射，现查会拿到 0，
-        // 调用方据此跳过处理就再也补不上了。
+        // Fall back to the appid recorded at launch when the pipe lookup fails. A packed
+        // Denuvo title may not have a usable pipe mapping yet while it verifies the ticket, so a
+        // live lookup returns 0 and the caller would skip its work with no way to catch up.
         return g_launchedAppId.load(std::memory_order_relaxed);
     }
 

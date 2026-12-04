@@ -20,10 +20,12 @@ namespace {
     void* g_pCUser = nullptr;
     PackageInfo* g_pInjectedPackageInfo = nullptr;
 
-    // 首次被问到归属时 Steam 给的原始结果。这个值在假许可注入之前就算好了，
-    // 代表当前登录账号本来就有的许可（自己买的、家庭共享借来的都算）。
-    // 这类游戏本次运行走原生路径，身份不能被票据里的旧值带偏。
-    // 只记第一次的结果：注入生效后 Steam 的判定会变，再记就不是本来面目了。
+    // The ownership Steam reported the first time this AppId was asked about. It is computed before
+    // the fake license is injected and represents the licenses the current account already had
+    // (bought or borrowed via Family Sharing). Such games take the native path for this run, so
+    // their identity must not be skewed by stale values in the ticket. Only the first result is
+    // recorded: once injection takes effect Steam's verdict changes and recording it then would no
+    // longer reflect the original state.
     std::unordered_map<AppId_t, bool> g_nativeLicensed;
     std::mutex g_nativeLicensedMutex;
 
@@ -115,9 +117,10 @@ namespace {
             // injected AppIds are visible to code that iterates by length.
             pPkg->AppIdVec.m_Size = oldSize + numToAdd;
 
-            // 冷启动时库界面早就按「未拥有」画完了，注入完成不会让它自己重画，
-            // 用户看到的就是还能购买。这里把这批 id 排进界面队列，由主线程
-            // 的 RunFrame 逐个通知，省得靠切离线模式触发整库刷新。
+            // On a cold start the library UI has long since drawn these as "not owned", and
+            // finishing the injection does not make it redraw, so the user still sees them as
+            // purchasable. Queue these ids for the UI thread and let RunFrame announce them one by
+            // one instead of relying on an offline-mode toggle to force a full library refresh.
             for (AppId_t id : appIds) {
                 Hooks_SteamUI::QueueAddition(id);
             }
@@ -158,10 +161,11 @@ namespace {
             LOG_PACKAGE_DEBUG("CheckAppOwnership: captured CUser {}", g_pCUser);
         }
 
-        // 记下 Steam 是不是真的认识这个 AppId。不能只看 result：这个 hook 自己
-        // 就返回 true，所以 result 对我们来说恒为真，区分不出真假许可。
-        // 可靠的信号是许可的落地情况：要么落在真实包里，要么 Steam 记得许可是谁给的。
-        // 纯假入库两者都是零，说明 Steam 那边压根没有这条许可。
+        // Record whether Steam really knows this AppId. result alone is not enough: this hook
+        // returns true itself, so result is always true for us and cannot tell a real license from
+        // a fake one. The reliable signal is where the license landed: either in a real package, or
+        // Steam remembers who granted it. A purely fake entry has zero in both, which means Steam
+        // has no license for it at all.
         {
             const bool known = pOwn &&
                 (pOwn->ExistInPackageNums > 0 || pOwn->SteamId32 != 0);
@@ -185,8 +189,9 @@ namespace {
             MarkLicenseAsChangedAndProcessUpdates();
         }
 
-        // 归属判定要用的源字段，只在判定不成立时打一条：
-        // 这个函数每次刷新会被调几千次，无条件打会把日志淹掉。
+        // Source fields used for the ownership verdict, logged only when the verdict does not hold:
+        // this function is called thousands of times per refresh, so logging unconditionally would
+        // drown the log.
         if (pOwn && !(pOwn->bOwnsLicense || pOwn->bLicensePermanent)) {
             LOG_PACKAGE_DEBUG("Ownership fields: AppId={} result={} existInPkg={} steamId32={} "
                               "familyShared={} borrowed={} ownsLicense={} licensePermanent={}",
@@ -198,13 +203,15 @@ namespace {
         // The second argument is true: AppIds already marked as genuinely owned
         // are skipped without re-evaluating.
         if (pOwn && LuaConfig::HasDepot(appId, true)) {
-            // 统一走假入库分支。这里必须把 PackageId 指到注入包并把借用标记清干净，
-            // 不只是为了入库显示：Steam 看到「通过自己的包拿到许可」才会按正常流程
-            // 走登录校验，游戏启动时也才会去问 GetSteamID。少了这一步，D 加密
-            // 的游戏会在问身份之前就失败，伪装接不上。
-            // 家庭库里也有的游戏因此不会占用出借方名额。借用相关的标记
-            // 必须一并抹掉，否则 Steam 后续仍会按共享许可追踪这条 AppId，
-            // 占用和到期收回照旧发生。
+            // Always take the fake-license branch. Pointing PackageId at the injected package and
+            // clearing the borrow flags is not just about how the library shows up: only when Steam
+            // sees "license obtained through its own package" does it run the normal login
+            // validation, and only then does the game ask for GetSteamID at launch. Without this
+            // step a Denuvo title fails before it ever asks for an identity and the spoofing never
+            // connects. Games that are also in the family library therefore do not consume a
+            // lender slot. The borrow-related flags must be cleared as well, otherwise Steam keeps
+            // tracking this AppId under the shared license and slot usage and expiry reclamation
+            // still happen.
             pOwn->PackageId          = kInjectedPackageId;
             pOwn->ReleaseState       = EAppReleaseState::Released;
             pOwn->bOwnsLicense       = true;
@@ -223,9 +230,10 @@ namespace {
     }
 
     // ── DepotLicenseGate ────────────────────────────────────────
-    // Steam 判断某个用户对某个 depot 有没有许可。lua 里配过的 depot 直接放行，
-    // 这样不需要 Steam 先把 depot 列表算出来，装包时也就不会有零 depot 的问题。
-    // 地址由 steam-monitor 按当前 steamclient 的 sha 生成，跟着 pattern 一起下发。
+    // Steam decides whether a user has a license for a depot. A depot configured in lua is
+    // granted outright, so Steam does not have to compute the depot list first and installing a
+    // package cannot end up with zero depots. The address is generated by steam-monitor from the
+    // current steamclient's sha and shipped together with the pattern metadata.
     HOOK_FUNC(DepotLicenseGate, bool, void* pUser, AppId_t depotId, AppId_t appId) {
         if (depotId != 0 && LuaConfig::HasDepot(depotId, false)) {
             LOG_PACKAGE_DEBUG("DepotLicenseGate: granted depot {} for app {}",
@@ -270,9 +278,9 @@ namespace Hooks_Package {
     }
 
     void Uninstall() {
-        // 热重载后 hook 会重装，上一轮记下的原生许可要丢掉：
-        // 新的一轮里注入可能已经完成，Steam 的判定结果和启动时不是一回事，
-        // 留着旧值会让判定失真。
+        // The hooks are reinstalled after a hot reload, so the native licenses recorded last round
+        // must be dropped: in the new round the injection may already be complete, Steam's verdict
+        // is not the same as at startup, and keeping the old values would skew the decision.
         {
             std::lock_guard<std::mutex> lock(g_nativeLicensedMutex);
             g_nativeLicensed.clear();
@@ -357,8 +365,9 @@ namespace Hooks_Package {
         }
         LOG_PACKAGE_INFO("NotifyLicenseChanged: {} added, {} removed", addedIds.size(), removedCount);
 
-        // 新入库的 app 交给界面线程补进库。只改包的 AppIdVec 不够，Steam
-        // 不会自己重新扫一遍列表，得在界面线程上主动通知一次。
+        // Hand newly added apps to the UI thread so it can put them into the library. Changing the
+        // package's AppIdVec is not enough: Steam does not re-scan the list by itself, so it has to
+        // be told once on the UI thread.
         for (AppId_t id : addedIds) {
             Hooks_SteamUI::QueueAddition(id);
         }

@@ -52,9 +52,9 @@ namespace ProcessInspector {
         std::string imageName;
         bool steamClientProcess = false;
         bool likelyGameProcess = false;
-        // 可执行文件是否落在 Steam 库目录下（库根/steamapps/common/游戏/...）。
-        // 外部工具为了调 steamclient 也会设 SteamAppId 之类的变量，光看环境
-        // 分不出它和真游戏；路径这一条它们满足不了。
+        // Whether the executable lives under a Steam library folder (library root/steamapps/common/game/...).
+        // External tools that call steamclient also set variables such as SteamAppId, so the
+        // environment alone cannot tell them apart from a real game; this path check can.
         bool inSteamLibrary = false;
         ProcessEnvironment environment;
 

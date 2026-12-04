@@ -472,9 +472,9 @@ namespace AppTicket {
             return 0;
         }
 
-        // 账号本来就有这个游戏的许可时不做伪装，让它按原生路径跑。
-        // 这类游戏 Steam 会自己签票、自己判定归属，一旦改成别人的身份，
-        // 票和身份就对不上，D 加密会直接判票据无效。
+        // Do not spoof when the account already has a license for this game; let it run the native
+        // path. Steam signs its own ticket and decides ownership for such games, so switching to
+        // someone else's identity makes ticket and identity disagree and Denuvo rejects the ticket.
         if (Hooks_Package::HadNativeLicense(appId)) {
             LOG_DEBUG("GetSpoofSteamID for AppId {}: licensed natively, skip spoofing", appId);
             return 0;

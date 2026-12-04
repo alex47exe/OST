@@ -31,10 +31,12 @@ namespace Config {
         bool luaPathsChanged = false;
     };
 
-    // 家庭共享并发游玩的实验开关。开启后把指定 AppId 从出站的上报里摘掉，
-    // 让服务器认为当前没有在玩这些游戏，从而不去建立冲突的共享租约，
-    // 同时忽略服务端推来的占用信息和停玩指令。
-    // 只认手动列出的 AppId，不做自动圈选；配置改了立刻生效，不需要重启。
+    // Experimental switch for playing Family-shared games concurrently. When on, the listed
+    // AppIds are removed from the outgoing report so the server thinks these games are not being
+    // played, does not create the conflicting sharing lease, and the occupancy notices and
+    // stop-playing orders it pushes are ignored as well.
+    // Only AppIds listed by hand are accepted, nothing is auto-selected; changes apply
+    // immediately, no restart needed.
     struct FamilyShareSettings {
         bool enabled = false;
         std::vector<uint32_t> appIds;
@@ -60,7 +62,7 @@ namespace Config {
     // Anything other than "none" keeps the current broadcast behavior.
     bool GetPresenceBroadcastEnabled();
     FamilyShareSettings GetFamilyShareSettings();
-    // 单独取开关，报文路径上先问这个，关着的时候连列表都不必拷贝。
+    // Fetch the switch alone: the packet path asks this first, so nothing is copied while it is off.
     bool GetFamilyShareEnabled();
 
     // [manifest] — provider selection lives in ManifestClient (table-driven).
@@ -99,7 +101,7 @@ namespace Config {
     // "none" skips the name broadcast patches.
     inline std::string presenceDisplay = "spacewar";
 
-    // [family_share] — 实验开关，默认关闭。只对手动列出的 AppId 生效。
+    // [family_share] — experimental switch, off by default. Only affects hand-listed AppIds.
     inline bool familyShareEnabled = false;
     inline std::vector<uint32_t> familyShareAppIds;
 

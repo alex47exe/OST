@@ -18,8 +18,9 @@ namespace Hooks_Package {
     // steady stream of natural queries) is unaffected.
     void RequestRequeryOnce();
 
-    // 当前登录账号本来就有这个游戏的许可（自己买的或家庭共享借来的）。
-    // 取的是假许可注入之前 Steam 算出的原生结果，不受后续篡改和注册表残留影响。
+    // Whether the signed-in account already had a license for this game (bought or borrowed via
+    // Family Sharing). This is the native result Steam computed before the fake license was
+    // injected, so later tampering and registry leftovers cannot skew it.
     bool HadNativeLicense(AppId_t appId);
 
 }

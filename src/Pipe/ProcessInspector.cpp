@@ -21,8 +21,8 @@ namespace {
         return value;
     }
 
-    // 可执行文件是否装在 Steam 库目录下。库目录的固定形状是
-    // 库根/steamapps/common/游戏/...，外部工具不会放在这里。
+    // Whether the executable is installed under a Steam library folder. The fixed shape is
+    // library root/steamapps/common/game/..., and external tools are never placed there.
     bool IsUnderSteamLibrary(const std::string& path) {
         if (path.empty()) return false;
         const std::string lowered = Lower(path);

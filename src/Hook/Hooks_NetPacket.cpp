@@ -504,24 +504,26 @@ namespace Hooks_NetPacket_UserStats {
 // ════════════════════════════════════════════════════════════════
 //  Hooks_NetPacket_AchievementsProgress
 //
-//  2026-11 Steam 客户端"成就合集"改版后，库界面游戏页的成就进度展示
-//  （游戏时间旁边那块）改走 Player.GetAchievementsProgress#1 批量查询，
-//  服务器对未拥有的 app 不返回数据，假入库游戏的成就面板因此消失。
+//  After the 2026-11 Steam client "achievement collection" rework, the achievement progress block
+//  on the library game page (next to playtime) moved to batched Player.GetAchievementsProgress#1
+//  queries, and the server returns nothing for unowned apps, which is why the achievement panel
+//  disappeared for fake-license games.
 //
 //  Send: eMsg 151 (Player.GetAchievementsProgress#1)
-//        只记录 jobid_source -> 请求里的假入库 appid，不改请求本体，
-//        保证同一批请求里正版游戏的进度数据不受影响。
+//        Only records jobid_source -> the fake-license appids in the request without touching the
+//        request itself, so progress data for genuinely owned games in the same batch stays intact.
 //  Recv: eMsg 147 (Player.GetAchievementsProgress#1)
-//        匹配 jobid 后，为假入库 app 补写/覆盖 AchievementProgress 条目：
-//          total   ← 本地 schema 缓存（appcache/stats/UserGameStatsSchema_<appid>.bin）
-//          unlocked ← CloudRedirect 启用时用其同步的成就状态；
-//                     未启用时按旧版"捐赠者满进度"语义置为 total。
-//        头部 eresult 补成 OK。
-//  818/819（游戏内解锁）与 5466（存储上报）路径一概不动。
+//        After matching the jobid, writes/overwrites the AchievementProgress entries for
+//        fake-license apps:
+//          total    <- the local schema cache (appcache/stats/UserGameStatsSchema_<appid>.bin)
+//          unlocked <- the achievement state synced by CloudRedirect when it is enabled;
+//                      otherwise the legacy "donor gets full progress" semantics set it to total.
+//        The header eresult is forced to OK.
+//  The 818/819 (in-game unlock) and 5466 (store report) paths are left completely alone.
 // ════════════════════════════════════════════════════════════════
 namespace Hooks_NetPacket_AchievementsProgress {
 
-    // jobid_source -> 待注入的假入库 appid（响应到达即消费）
+    // jobid_source -> fake-license appids awaiting injection (consumed when the response arrives)
     std::unordered_map<uint64, std::vector<AppId_t>> g_JobIdToLuaAppIds;
     constexpr size_t kMaxJobEntries = 1024;
 
@@ -535,7 +537,7 @@ namespace Hooks_NetPacket_AchievementsProgress {
         }
         LOG_ACHIEVEMENT_DEBUG("AchievementsProgress request: appids={}", req.appids().size());
 
-        // 收集请求里处于假入库名单且未真实拥有的 appid
+        // Collect the appids in the request that are on the fake-license list and not really owned
         std::vector<AppId_t> luaApps;
         for (uint32 raw : req.appids()) {
             const AppId_t appId = static_cast<AppId_t>(raw);
@@ -556,7 +558,7 @@ namespace Hooks_NetPacket_AchievementsProgress {
         g_JobIdToLuaAppIds[hdr.jobid_source()] = std::move(luaApps);
         LOG_ACHIEVEMENT_DEBUG("AchievementsProgress request: stored jobid={} ({} lua app(s))",
                               hdr.jobid_source(), g_JobIdToLuaAppIds[hdr.jobid_source()].size());
-        return false;   // 请求本体不改
+        return false;   // the request itself is untouched
     }
 
     void HandleRecv(const uint8* pHdr, uint32 cbHdr,
@@ -573,7 +575,7 @@ namespace Hooks_NetPacket_AchievementsProgress {
             const uint64 jobId = hdrMsg.jobid_target();
             const auto it = g_JobIdToLuaAppIds.find(jobId);
             if (it == g_JobIdToLuaAppIds.end())
-                return;   // 不是我们记录过的请求，原样放行
+                return;   // not a request we recorded, pass it through unchanged
             luaApps = std::move(it->second);
             g_JobIdToLuaAppIds.erase(it);
         } else {
@@ -592,8 +594,9 @@ namespace Hooks_NetPacket_AchievementsProgress {
         for (AppId_t appId : luaApps) {
             uint32_t total = 0;
             if (!StatsSchemaCache::GetAchievementTotal(appId, total) || total == 0) {
-                // 本地没有 schema 就不知道总数，注入反而会显示 0/0，
-                // 不如维持现状（无面板）。schema 在游戏跑过一次后就会出现。
+                // Without a local schema the total is unknown and injecting would show 0/0, so it
+                // is better to leave things as they are (no panel). The schema appears once the game
+                // has run at least once.
                 LOG_ACHIEVEMENT_DEBUG("AchievementsProgress response: appId={} has no local schema, skip",
                                       appId);
                 continue;
@@ -615,7 +618,7 @@ namespace Hooks_NetPacket_AchievementsProgress {
                 }
             }
 
-            // 覆盖已有条目，否则追加
+            // Overwrite an existing entry, otherwise append
             CPlayer_GetAchievementsProgress_Response_AchievementProgress* entry = nullptr;
             for (auto& p : *resp.mutable_achievement_progress()) {
                 if (p.appid() == appId) { entry = &p; break; }
@@ -637,7 +640,7 @@ namespace Hooks_NetPacket_AchievementsProgress {
         if (!changed)
             return;
 
-        // 头部 eresult 补成 OK（批请求含正版 app 时服务器通常已回 OK，此处兜底）
+        // Force the header eresult to OK (the server usually already returned OK for a batch containing owned apps; this is a fallback)
         hdrMsg.set_eresult(static_cast<int32_t>(k_EResultOK));
         g_cbNewHdr = static_cast<uint32>(hdrMsg.ByteSizeLong());
         if (g_cbNewHdr > kMaxHdrSize || !hdrMsg.SerializeToArray(g_NewHdr, kMaxHdrSize))
@@ -662,31 +665,32 @@ namespace Hooks_NetPacket_AchievementsProgress {
 } // namespace Hooks_NetPacket_AchievementsProgress
 
 // ════════════════════════════════════════════════════════════════
-// Hooks_NetPacket_UserAchievements — 2026-11 成就改版后假入库游戏的
-// 库界面成就面板修复（实测版）。
+// Hooks_NetPacket_UserAchievements — library achievement panel fix for fake-license games after
+// the 2026-11 achievements rework (measured version).
 //
-// netpacket.log 实测（打开假入库游戏页 22:14:41）：
-//   Player.GetGameAchievements#1               → 成就定义，服务器不校验
-//                                                所有权，6843 字节成功返回
-//   Player.GetGlobalAchievementPercentages#1   → 全服百分比，成功
-//   Player.GetUserAchievements#1               → 玩家解锁状态，未拥有 app
-//                                                返回空 body，面板因此消失
-// （Player.GetAchievementsProgress#1 在当前客户端流程中不会被发出，
-//   见上方旧命名空间，保留作为前瞻防御，不参与本次修复。）
+// Measured from netpacket.log (opening a fake-license game page at 22:14:41):
+//   Player.GetGameAchievements#1               -> achievement definitions; the server does not
+//                                                check ownership, 6843 bytes returned successfully
+//   Player.GetGlobalAchievementPercentages#1   -> global percentages, succeeded
+//   Player.GetUserAchievements#1               -> player unlock state; an unowned app returns an
+//                                                empty body, which is why the panel disappeared
+// (Player.GetAchievementsProgress#1 is never sent by the current client flow — see the older
+//  namespace above, kept as forward defence and not part of this fix.)
 //
-// 注入方案：
-//  1. GetGameAchievements 发送侧记录 jobid→假入库 appid；接收侧解析
-//     成就定义，缓存 internal_key/进度上限/分组/schema_hash。
-//  2. GetUserAchievements 接收侧按缓存合成"满进度"响应（unlocked=true、
-//     unlock_time=now、进度=max、分组全部完成），头部 eresult 补 OK。
-//     缓存缺失（定义未到过）时维持现状不注入。
-//  818/819（游戏内解锁）与 5466（存储上报）路径一概不动。
+// Injection plan:
+//  1. On the send side GetGameAchievements records jobid -> fake-license appid; on the receive
+//     side the achievement definitions are parsed and internal_key/progress caps/groups/schema_hash
+//     are cached.
+//  2. On the receive side GetUserAchievements synthesizes a "full progress" response from the cache
+//     (unlocked=true, unlock_time=now, progress=max, every group complete) and forces the header
+//     eresult to OK. When the cache is missing (the definitions never arrived) nothing is injected.
+//  The 818/819 (in-game unlock) and 5466 (store report) paths are left completely alone.
 // ════════════════════════════════════════════════════════════════
 namespace Hooks_NetPacket_UserAchievements {
 
     struct AchDef {
         uint32_t internal_key = 0;
-        std::string internal_name;      // schema internal_name，连接本地解锁存档的键
+        std::string internal_name;      // schema internal_name, the key that links to the local unlock save
         uint32_t groupid = 0;
         int32_t  max_progress_int = 0;
         float    max_progress_float = 0.0f;
@@ -704,8 +708,8 @@ namespace Hooks_NetPacket_UserAchievements {
         uint32_t schema_hash = 0;
     };
 
-    // 发送/接收都在 CM 网络线程上串行执行（实测 tid 一致），无需加锁。
-    std::unordered_map<AppId_t, GameAchCache> g_GameAchCache;   // appid → 成就定义
+    // Send and receive both run serially on the CM network thread (same tid as measured), so no locking is needed.
+    std::unordered_map<AppId_t, GameAchCache> g_GameAchCache;   // appid -> achievement definitions
     std::unordered_map<uint64, AppId_t> g_GameAchJobIds;        // GetGameAchievements jobid → appid
     std::unordered_map<uint64, AppId_t> g_UserAchJobIds;        // GetUserAchievements jobid → appid
     constexpr size_t kMaxJobEntries = 256;
@@ -715,7 +719,7 @@ namespace Hooks_NetPacket_UserAchievements {
             m.clear();
     }
 
-    // ── Send: Player.GetGameAchievements#1（只记录，不改请求）────
+    // ── Send: Player.GetGameAchievements#1 (records only, request untouched) ────
     bool HandleSend_GameAchievements(const uint8* pBody, uint32 cbBody,
                                      const uint8* pHdr, uint32 cbHdr)
     {
@@ -728,9 +732,9 @@ namespace Hooks_NetPacket_UserAchievements {
             return false;
         const AppId_t appId = req.appid();
         if (!LuaConfig::HasDepot(appId))
-            return false;                    // 只关心假入库游戏
+            return false;                    // only fake-license games matter
         if (req.hash_only())
-            return false;                    // 只要 hash 的响应没有定义可缓存
+            return false;                    // a hash-only response has no definitions to cache
 
         CMsgProtoBufHeader hdr;
         if (!hdr.ParseFromArray(pHdr, cbHdr) || !hdr.has_jobid_source())
@@ -740,10 +744,10 @@ namespace Hooks_NetPacket_UserAchievements {
         g_GameAchJobIds[hdr.jobid_source()] = appId;
         LOG_ACHIEVEMENT_DEBUG("GetGameAchievements request: stored jobid={} -> appid={}",
                               hdr.jobid_source(), appId);
-        return false;                        // 请求本体不改
+        return false;                        // the request itself is untouched
     }
 
-    // ── Send: Player.GetUserAchievements#1（只记录，不改请求）────
+    // ── Send: Player.GetUserAchievements#1 (records only, request untouched) ────
     bool HandleSend_GetUserAchievements(const uint8* pBody, uint32 cbBody,
                                         const uint8* pHdr, uint32 cbHdr)
     {
@@ -766,10 +770,10 @@ namespace Hooks_NetPacket_UserAchievements {
         g_UserAchJobIds[hdr.jobid_source()] = appId;
         LOG_ACHIEVEMENT_DEBUG("GetUserAchievements request: stored jobid={} -> appid={}",
                               hdr.jobid_source(), appId);
-        return false;                        // 请求本体不改
+        return false;                        // the request itself is untouched
     }
 
-    // ── Recv: Player.GetGameAchievements#1（缓存成就定义）────────
+    // ── Recv: Player.GetGameAchievements#1 (cache the achievement definitions) ────────
     void HandleRecv_GameAchievements(const uint8* pHdr, uint32 cbHdr,
                                      const uint8* pBody, uint32 cbBody)
     {
@@ -780,7 +784,7 @@ namespace Hooks_NetPacket_UserAchievements {
         if (hdrMsg.has_jobid_target()) {
             const auto it = g_GameAchJobIds.find(hdrMsg.jobid_target());
             if (it == g_GameAchJobIds.end())
-                return;                      // 不是我们记录过的请求
+                return;                      // not a request we recorded
             appId = it->second;
             g_GameAchJobIds.erase(it);
         } else {
@@ -820,7 +824,7 @@ namespace Hooks_NetPacket_UserAchievements {
                               g_GameAchCache[appId].schema_hash);
     }
 
-    // ── Recv: Player.GetUserAchievements#1（合成满进度响应）──────
+    // ── Recv: Player.GetUserAchievements#1 (synthesize a full-progress response) ──────
     void HandleRecv_GetUserAchievements(const uint8* pHdr, uint32 cbHdr,
                                         const uint8* pBody, uint32 cbBody)
     {
@@ -838,20 +842,20 @@ namespace Hooks_NetPacket_UserAchievements {
             return;
         }
         if (!LuaConfig::HasDepot(appId))
-            return;                          // 正版游戏原样放行
+            return;                          // a genuinely owned game passes through unchanged
 
         const auto cacheIt = g_GameAchCache.find(appId);
         if (cacheIt == g_GameAchCache.end() || cacheIt->second.achievements.empty()) {
             LOG_ACHIEVEMENT_DEBUG("GetUserAchievements response: appId={} no cached definitions, skip",
                                   appId);
-            return;                          // 没有定义就不注入，维持现状
+            return;                          // no definitions means no injection; leave it as is
         }
         const GameAchCache& cache = cacheIt->second;
 
-        // ── v1.6.4: 优先用本地真实解锁状态 ─────────────────────────
-        // 数据源 UserGameStats_<id3>_<appid>.bin（游戏内 818/819 解锁的落盘
-        // 记录，按 mtime 缓存，解锁新成就后下一次查询立刻生效）。
-        // 拿不到时退回 v1.6.3 的满进度语义（捐赠者旧版行为）。
+        // ── v1.6.4: prefer the real local unlock state ─────────────────────────
+        // Data source: UserGameStats_<id3>_<appid>.bin (the on-disk record of in-game 818/819
+        // unlocks, cached by mtime, so a new unlock takes effect on the next query).
+        // When unavailable, fall back to the v1.6.3 full-progress semantics (the old donor behaviour).
         std::unordered_map<std::string, StatsSchemaCache::RealUnlock> realState;
         const bool haveRealState = StatsSchemaCache::GetRealUnlockState(
             appId,
@@ -864,20 +868,20 @@ namespace Hooks_NetPacket_UserAchievements {
 
         CPlayer_GetUserAchievements_Response resp;
         const uint32_t now = static_cast<uint32_t>(time(nullptr));
-        // 每个分组的完成数/完成时间（分组 id → {完成数, 最近解锁时间}）
+        // Completed count and completion time per group (group id -> {done count, last unlock time})
         std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>> groupDone;
         for (const auto& def : cache.achievements) {
             auto* entry = resp.add_achievements();
             entry->set_internal_key(def.internal_key);
 
-            bool unlocked = true;                       // 兜底：满进度语义
+            bool unlocked = true;                       // fallback: full-progress semantics
             uint32_t unlockTime = now;
             if (haveRealState) {
                 const auto it = realState.find(def.internal_name);
-                if (it != realState.end()) {            // schema 映射成功 → 用真实值
+                if (it != realState.end()) {            // schema mapped -> use the real value
                     unlocked = it->second.unlocked;
                     unlockTime = it->second.unlock_time;
-                }                                       // 映射失败的单项维持满进度
+                }                                       // an entry that failed to map keeps full progress
             }
             entry->set_unlocked(unlocked);
             entry->set_unlock_time(unlockTime);
@@ -1024,9 +1028,9 @@ namespace Hooks_NetPacket_FamilySharing {
                            msg.has_seconds_left() ? msg.seconds_left() : -1, detail);
     }
 
-    // 停玩通知里如果点了名要停我们配置过的游戏，把那条指令摘掉。
-    // 服务端按自己的账本发这个通知，但游戏该不该停由本地决定，
-    // 不理会它就能让那局继续跑下去。
+    // If the stop-playing notice names a game we configured, drop that instruction.
+    // The server sends this from its own ledger, but whether the game should stop is a local
+    // decision, and ignoring it lets that session keep running.
     bool FilterStopPlaying(const uint8* pBody, uint32 cbBody)
     {
         if (!Config::GetFamilyShareEnabled()) return false;
@@ -1053,7 +1057,7 @@ namespace Hooks_NetPacket_FamilySharing {
         }
         if (!changed) return false;
 
-        // 删空了要一并清掉倒计时，否则 Steam 还会按剩下的时间走停玩流程。
+        // If everything was removed, clear the countdown too, or Steam still runs the stop-playing flow for the remaining time.
         if (msg.stop_apps_size() == 0) msg.clear_seconds_left();
 
         if (msg.ByteSizeLong() > kMaxBodySize ||
@@ -1067,9 +1071,9 @@ namespace Hooks_NetPacket_FamilySharing {
         return true;
     }
 
-    // 运行状态通知里如果把我们配置过的游戏标成被别人占用，把占用信息清掉。
-    // 这条通知是服务器按共享账本推的，清掉之后本地就不会进入等待/被踢的流程，
-    // 两边同时跑也不会因此中断。
+    // If the running-apps notice marks a game we configured as occupied by someone else, clear
+    // that occupancy. The notice is pushed by the server from the sharing ledger; clearing it keeps
+    // the local side out of the wait/kick flow so both copies can run at once without interruption.
     bool FilterRunningApps(const uint8* pBody, uint32 cbBody)
     {
         if (!Config::GetFamilyShareEnabled()) return false;
@@ -1108,7 +1112,7 @@ namespace Hooks_NetPacket_FamilySharing {
         return true;
     }
 
-    // 运行列表只记录不修改，用于确认服务器对占用名额的判定。
+    // The running list is logged, never modified, to confirm how the server judges slot occupancy.
     void LogRunningApps(const uint8* pBody, uint32 cbBody)
     {
         CFamilyGroupsClient_NotifyRunningApps_Notification notify;
@@ -1635,9 +1639,10 @@ namespace Hooks_NetPacket_OnlineFix {
         // Rich Presence: rewrite topmost unowned game to use the first
         // available shortcut's game_id so the server broadcasts it as a
         // non-Steam game. Falls back to 480 if no shortcuts registered.
-        // 只对真正靠假许可跑起来的游戏改写。账号本来就有这份许可的（自己买的、
-        // 家庭库里借来的）要原样透传：它在 Steam 那边有完整记录，播报本来就能
-        // 正常显示，改写反而会让好友看到一个占位 id，而且客户端和服务器对不上。
+        // Rewrite only games that really run on a fake license. When the account already had this
+        // license (bought, or borrowed from the family library), pass it through unchanged: Steam
+        // has the full record, the broadcast already shows correctly, and rewriting would only make
+        // friends see a placeholder id while the client and server disagree.
         if (broadcast && !didBroadcastRewrite) {
             AppId_t trackedId = Hooks_NetPacket_RichPresence::g_PlayingAppId;
             if (trackedId != 0 && trackedId != kOnlineFixAppId && msg.games_played_size() > 0 &&
@@ -1678,9 +1683,10 @@ namespace Hooks_NetPacket_OnlineFix {
         return true;
     }
 
-    // 把指定 AppId 从运行中列表里摘掉，让服务器认为当前没有在玩这些游戏。
-    // 共享冲突那条租约是服务器依据这份上报建的，不上报就不会建。
-    // 列表空了也要照发：整条报文丢掉的话，服务器那边会留着上一次的上报状态。
+    // Remove the given AppIds from the running list so the server thinks these games are not being
+    // played. The conflicting sharing lease is created by the server from this report, and without
+    // the report it is never created. An emptied list is still sent: dropping the whole message
+    // would leave the server holding the previous report.
     bool FilterFamilyShare(const uint8* pBody, uint32 cbBody, const char* where)
     {
         if (!Config::GetFamilyShareEnabled()) return false;
@@ -1696,8 +1702,8 @@ namespace Hooks_NetPacket_OnlineFix {
         for (int i = msg.games_played_size() - 1; i >= 0; --i) {
             const auto& game = msg.games_played(i);
             const uint64_t id = game.game_id();
-            // CGameID 低位是 AppID，高位带类型；只处理普通 Steam 游戏，
-            // 快捷方式的低位碰巧相同不能算进来。
+            // CGameID carries the AppID in the low bits and a type in the high bits; only plain
+            // Steam games are handled, and a shortcut whose low bits happen to match must not count.
             if (!game.has_game_id() || (id >> 24) != 0) continue;
             const uint32_t appId = static_cast<uint32_t>(id);
             bool matched = false;
@@ -2037,7 +2043,7 @@ namespace {
 
         // ---- add new 151 service methods here ----
         }
-        // job 名版本号升位（#2 等）时按子串兜底，保证记录点不漏
+        // Fall back to a substring match when the job-name version bumps (#2 etc.), so no recording point is missed
         if (std::string_view(targetJobName).find("GetAchievementsProgress") != std::string_view::npos)
             return Hooks_NetPacket_AchievementsProgress::HandleSend(pBody, cbBody, pHdr, cbHdr);
         if (std::string_view(targetJobName).find("GetGameAchievements") != std::string_view::npos)
@@ -2075,8 +2081,10 @@ namespace {
             if (Hooks_NetPacket_OnlineFix::HandleSend(pBody, cbBody, pHdr, cbHdr)) {
                 g_NeedReplaceSend = true;
             }
-            // 家庭共享过滤读的是上一段的结果：播报改写改过就用新内容，没改就用原文。
-            // 两个开关互不影响，播报改写关着时这边照样单独生效。
+            // The family-sharing filter reads the previous stage's result: use the rewritten body if
+            // the broadcast rewrite ran, the original otherwise.
+            // The two switches are independent; this one still works on its own with the broadcast
+            // rewrite turned off.
             if (Hooks_NetPacket_OnlineFix::FilterFamilyShare(
                     g_NeedReplaceSend ? g_SendNewBody : pBody,
                     g_NeedReplaceSend ? g_cbSendNewBody : cbBody, "send")) {

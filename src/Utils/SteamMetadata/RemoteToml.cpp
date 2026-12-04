@@ -58,11 +58,12 @@ namespace {
         return urlTemplate;
     }
 
-    // 带硬性上限的请求。
-    // WinHTTP 自带的超时只管到"等待数据"那一步：服务器接了连接却迟迟不开始
-    // 应答时，调用会一直挂在那里。平时无害，但这段代码跑在装 hook 的过程里，
-    // 一挂就把整个启动流程钉死，用户只能去任务管理器结束 Steam。
-    // 所以这里把请求放独立线程跑，主线程到点就放弃，让调用方走失败分支。
+    // A request with a hard upper bound.
+    // WinHTTP's own timeout only covers the "waiting for data" step: when the server accepts the
+    // connection but never starts responding, the call hangs forever. Usually harmless, but this
+    // code runs while hooks are being installed, and one hang pins the whole startup sequence so
+    // the user has to kill Steam from Task Manager. So the request runs on its own thread and the
+    // main thread gives up on time, leaving the caller to take the failure branch.
     static OSTPlatform::Http::Result ExecuteWithDeadline(const char* url,
                                                           uint32_t budgetMs) {
         struct State {
@@ -72,7 +73,7 @@ namespace {
             OSTPlatform::Http::Result result;
         };
 
-        // 用共享状态而不是栈对象：超时后工作线程可能还在跑。
+        // Shared state instead of a stack object: the worker may still be running after a timeout.
         auto state = std::make_shared<State>();
         const std::string urlCopy = url ? url : "";
 
@@ -99,14 +100,15 @@ namespace {
 
         LOG_WARN("RemoteToml: request exceeded {}ms deadline, abandoning URL {}",
                  budgetMs, urlCopy);
-        // 底层调用还卡在里面，没法安全终止，只能放手让它自己退出。
+        // The underlying call is still stuck in there and cannot be terminated safely, so let it exit on its own.
         worker.detach();
         return OSTPlatform::Http::Result{};
     }
 
-    // WinHTTP 在部分机器上光是建立连接就要好几秒，同一条链接换系统自带的 curl
-    // 只要一两百毫秒——差别在连接过程，不在网络本身。
-    // curl 跑在独立进程里，不跟 Steam 自己的网络初始化抢资源，所以拿它兜底。
+    // On some machines WinHTTP needs several seconds just to establish the connection, while the
+    // same link through the system curl takes one or two hundred milliseconds — the difference is
+    // in connection setup, not in the network itself. curl runs in its own process and does not
+    // compete with Steam's own network initialization, so it serves as the fallback.
     static bool FetchWithCurl(const std::string& url,
                               const std::filesystem::path& outPath,
                               std::string& body) {
@@ -125,9 +127,10 @@ namespace {
             return w;
         };
 
-        // 干净的收尾：不管成功失败都把这个临时文件清掉，
-        // 免得缓存目录里堆一圈没用的 .curl 副本。
-        // 存值不存引用：守卫活到函数结束，拿引用等于把自己和参数的寿命绑死。
+        // Clean teardown: remove this temporary file on success and failure alike, so the cache
+        // directory does not fill up with useless .curl copies.
+        // Store the value, not a reference: the guard lives until the end of the function, and a
+        // reference would tie its lifetime to the parameter's.
         struct Cleanup {
             std::filesystem::path path;
             ~Cleanup() {
@@ -136,8 +139,9 @@ namespace {
             }
         } cleanup{outPath};
 
-        // 走绝对路径：不依赖 PATH 里有没有 System32，也不怕被同名的 curl
-        // 抢先解析到。Win10 1803 起系统自带这个程序，找不到就当兜底不可用。
+        // Use an absolute path: do not depend on System32 being in PATH, and do not risk a same-named
+        // curl being resolved first. The program ships with Windows 10 1803 and later; when it is
+        // missing, treat the fallback as unavailable.
         wchar_t sysDir[MAX_PATH] = {};
         const UINT sysLen = GetSystemDirectoryW(sysDir, MAX_PATH);
         if (sysLen == 0 || sysLen >= MAX_PATH) {
@@ -151,8 +155,8 @@ namespace {
             return false;
         }
 
-        // --max-time 压在外部等待时限之下，让 curl 自己先超时退出，
-        // 走到 12 秒那一步说明进程真的卡住了，才需要强制结束。
+        // --max-time sits below the outer wait limit so curl times out and exits on its own; only a
+        // process that is truly stuck reaches the 12-second step and needs to be killed.
         std::wstring cmd = L"\"" + curlExe + L"\" -sS -L --max-time 10 -o \"";
         cmd += toWide(outPath.string());
         cmd += L"\" \"";
@@ -173,7 +177,7 @@ namespace {
             return false;
         }
 
-        // 比 curl 自己的 --max-time 多一点余量就够，超出说明进程卡住了。
+        // A little more than curl's own --max-time is enough; going past it means the process is stuck.
         if (WaitForSingleObject(pi.hProcess, 12000) != WAIT_OBJECT_0) {
             TerminateProcess(pi.hProcess, 1);
             WaitForSingleObject(pi.hProcess, 2000);
@@ -199,7 +203,7 @@ namespace {
                 body.assign((std::istreambuf_iterator<char>(ifs)),
                             std::istreambuf_iterator<char>());
             }
-        }   // 先让流析构：Windows 上文件被占用时删不掉
+        }   // Let the stream destruct first: Windows cannot delete a file that is still open
         fs::remove(outPath, ec);
         if (body.empty()) {
             LOG_WARN("RemoteToml: curl fallback produced empty body ({})", url);
@@ -329,16 +333,18 @@ Result Fetch(const Request& request)
         LOG_INFO("RemoteToml({}/{}): downloading {}",
                  request.channel, request.component, lastUrl);
 
-        // 单次请求封顶 5 秒：启动路径上不能久等，卡住就换下一个镜像。
+        // A single request is capped at 5 seconds: the startup path cannot afford long waits, so a
+        // stall moves on to the next mirror.
         constexpr uint32_t kRequestBudgetMs = 5000;
         http = ExecuteWithDeadline(lastUrl.c_str(), kRequestBudgetMs);
 
         if (http.ok && http.status == 200 && !http.body.empty()) break;
 
-        // WinHTTP 在这类机器上光是建连接就要好几秒，同一条链接交给系统自带的
-        // curl 只要一两百毫秒。所以每个镜像内部先走 WinHTTP，没拿到东西就立刻
-        // 用 curl 补一次，还不行再换下一个镜像。404 说明上游确实没有这个文件，
-        // 换方式重试也没用，直接跳到下一个镜像。
+        // On these machines WinHTTP needs several seconds just to connect, while the same link through
+        // the system curl takes one or two hundred milliseconds. So inside each mirror WinHTTP goes
+        // first and, when it brings nothing back, curl follows immediately; only then does the next
+        // mirror get a turn. A 404 means upstream really has no such file, so retrying another way is
+        // pointless and the loop skips straight to the next mirror.
         if (!(http.ok && http.status == 404)) {
             const fs::path tmpOut = cachePath.string() + ".curl";
             std::string body;

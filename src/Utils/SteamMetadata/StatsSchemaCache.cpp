@@ -19,24 +19,27 @@
 // ════════════════════════════════════════════════════════════════
 //  StatsSchemaCache
 //
-//  解析 Steam 客户端缓存的成就 schema（二进制 KeyValues），只为一件事：
-//  数出成就总数（achievement bits 节点条目数），给 Player.GetAchievementsProgress
-//  响应注入提供 total 字段。
+//  Parses the achievement schema (binary KeyValues) that the Steam client caches, for one
+//  purpose only: counting the total number of achievements (the number of achievement bits
+//  entries) to supply the total field injected into the Player.GetAchievementsProgress response.
 //
-//  二进制 KV 方言（已对本机 141 个 schema bin 全量验证，全部精确解析到 EOF）：
-//    循环 { u8 type; 若 type==8(End) 结束当前容器; name = \0 结尾 UTF-8 串; value }
-//    实际只出现三种类型：0=None(容器，递归) 1=String(\0结尾) 2=Int32(定长4字节)
-//    另外按方言保守支持：3/6/7=定长4字节 4/5=定长8字节。
+//  Binary KV dialect (verified against all 141 schema bins on the dev machine, every one parsing
+//  exactly to EOF):
+//    loop { u8 type; if type==8(End) close the current container; name = NUL-terminated UTF-8;
+//           value }
+//    Only three types actually occur: 0=None (container, recursive), 1=String (NUL-terminated),
+//    2=Int32 (fixed 4 bytes). The dialect also accepts, conservatively: 3/6/7 = 4 bytes,
+//    4/5 = 8 bytes.
 //
-//  schema 结构：
-//    <appid> { stats { <stat> { type, type_int, bits { <每个成就一项> } } } }
-//    成就 stat 的识别：type 字符串为 ACHIEVEMENTS / GROUPACHIEVEMENTS，
-//    或 type_int 为 4/5（UserStatType 的 Achievements/GroupAchievements）。
+//  Schema layout:
+//    <appid> { stats { <stat> { type, type_int, bits { <one entry per achievement> } } } }
+//    An achievement stat is identified by a type string of ACHIEVEMENTS / GROUPACHIEVEMENTS,
+//    or by type_int 4/5 (UserStatType's Achievements/GroupAchievements).
 // ════════════════════════════════════════════════════════════════
 
 namespace
 {
-    constexpr size_t kMaxSchemaFileBytes = 8 * 1024 * 1024;   // schema 都很小，超限当损坏处理
+    constexpr size_t kMaxSchemaFileBytes = 8 * 1024 * 1024;   // schemas are all small; anything over the limit is treated as corrupt
     constexpr int    kMaxDepth          = 24;
     constexpr size_t kMaxNameBytes      = 4096;
 
@@ -44,10 +47,10 @@ namespace
     {
         None       = 0,
         String     = 1,
-        Int32      = 2,   // 本方言里 2 是定长 4 字节整数（实测 141 个文件验证）
-        WideString = 3,   // 未在本方言中出现过，按 4 字节兜底
-        Int64      = 4,   // 未出现过，按 8 字节兜底
-        Float32    = 5,   // 未出现过，按 8 字节兜底
+        Int32      = 2,   // in this dialect 2 is a fixed 4-byte integer (verified on 141 files)
+        WideString = 3,   // never seen in this dialect; fall back to 4 bytes
+        Int64      = 4,   // never seen; fall back to 8 bytes
+        Float32    = 5,   // never seen; fall back to 8 bytes
         Color      = 6,
         Pointer    = 7,
         End        = 8,
@@ -58,8 +61,8 @@ namespace
         std::string          name;
         KVType               type = KVType::None;
         std::string          stringValue;   // type == String
-        int32_t              int32Value = 0; // type == Int32 系列；String 时为 atoi 结果
-        std::vector<KVNode>  children;       // type == None 时有效
+        int32_t              int32Value = 0; // type == Int32 family; for String this is the atoi result
+        std::vector<KVNode>  children;       // valid when type == None
 
         const KVNode* Find(std::string_view key) const
         {
@@ -77,10 +80,10 @@ namespace
     public:
         explicit KVReader(const std::vector<uint8_t>& data) : m_data(data) {}
 
-        // 逐字段读取，任何越界/畸形输入都返回 false，绝不抛异常。
-        // v1.6.7 修复：容器内容直接读进 out（节点自身的 children），
-        // 旧实现 ReadNode(node.children.emplace_back()) 会多出一层匿名
-        // 包装节点，导致 Find("stats")/Find("bits") 全部落空。
+        // Read field by field; any out-of-bounds or malformed input returns false and never throws.
+        // Fixed in v1.6.7: container contents are read straight into out (the node's own children).
+        // The old ReadNode(node.children.emplace_back()) added an extra anonymous wrapper node,
+        // which made every Find("stats")/Find("bits") come up empty.
         bool ReadNodes(std::vector<KVNode>& out, int depth)
         {
             if (depth > kMaxDepth) return false;
@@ -167,7 +170,7 @@ namespace
 
     bool IsAchievementStat(const KVNode& stat)
     {
-        // type 字符串：ACHIEVEMENTS / GROUPACHIEVEMENTS
+        // type strings: ACHIEVEMENTS / GROUPACHIEVEMENTS
         const KVNode* typeStr = stat.Find("type");
         if (typeStr && !typeStr->stringValue.empty()) {
             if (_stricmp(typeStr->stringValue.c_str(), "ACHIEVEMENTS") == 0 ||
@@ -181,7 +184,7 @@ namespace
         return false;
     }
 
-    // 数一个 stat 节点下的成就数（bits 子节点的条目数）
+    // Count the achievements under one stat node (the number of entries in the bits child)
     uint32_t CountStatAchievements(const KVNode& stat)
     {
         if (!IsAchievementStat(stat)) return 0;
@@ -190,10 +193,10 @@ namespace
         return static_cast<uint32_t>(bits->children.size());
     }
 
-    // ── 带缓存 的 schema/存档 加载器 ────────────────────────────
-    // 按 mtime 缓存整个 KV 根节点：文件没变就直接复用上次解析结果。
-    // 游戏内解锁会改写 UserGameStats 存档（mtime 变化），所以解锁状态
-    // 总能在下一次查询时反映出来。
+    // ── cached schema/save loader ────────────────────────────
+    // The whole KV root node is cached by mtime: an unchanged file reuses the last parse result.
+    // An in-game unlock rewrites the UserGameStats save (mtime changes), so the unlock state is
+    // always reflected on the next query.
     struct CachedFile
     {
         std::filesystem::file_time_type mtime;
@@ -202,8 +205,8 @@ namespace
     };
 
     std::mutex g_cacheMutex;
-    std::unordered_map<uint32_t, uint32_t> g_cache;            // appid -> 成就总数
-    std::unordered_map<std::string, CachedFile> g_fileCache;   // 路径 -> 解析结果
+    std::unordered_map<uint32_t, uint32_t> g_cache;            // appid -> achievement total
+    std::unordered_map<std::string, CachedFile> g_fileCache;   // path -> parse result
 
     bool LoadKVFile(const std::string& path, KVNode& root)
     {
@@ -246,12 +249,12 @@ namespace
         return true;
     }
 
-    // 成就定义：schema 里每个成就 stat → { stat 节点名, bits[{bit 索引, internal_name}] }
+    // Achievement definitions: each achievement stat in the schema → { stat node name, bits[{bit index, internal_name}] }
     struct SchemaAchBit
     {
-        std::string statName;      // stat 节点名，对应存档里的同名节点
-        uint32_t    bitIndex = 0;  // bits 子节点名
-        std::string internalName;  // bits 子节点的 name 字段
+        std::string statName;      // stat node name, matching the same-named node in the save
+        uint32_t    bitIndex = 0;  // bits child node name
+        std::string internalName;  // name field of the bits child node
     };
 
     void CollectSchemaAchievements(const KVNode& root, uint32_t appId,
@@ -351,7 +354,7 @@ bool GetRealUnlockState(AppId_t appId, uint32_t steamId3,
     out.clear();
     if (appId == 0 || SteamInstallPath[0] == '\0') return false;
 
-    // ── 1. schema：成就定义（stat 名 + bit 索引 + internal_name）─────
+    // ── 1. schema: achievement definitions (stat name + bit index + internal_name) ─────
     char schemaPath[512];
     snprintf(schemaPath, sizeof(schemaPath),
              "%s\\appcache\\stats\\UserGameStatsSchema_%u.bin",
@@ -372,7 +375,7 @@ bool GetRealUnlockState(AppId_t appId, uint32_t steamId3,
         return false;
     }
 
-    // ── 2. 本地解锁存档：优先指定账号，否则取 mtime 最新的 ──────────
+    // ── 2. local unlock save: the given account first, otherwise the newest mtime ──────────
     char statsDir[512];
     snprintf(statsDir, sizeof(statsDir), "%s\\appcache\\stats", SteamInstallPath);
 
@@ -385,15 +388,15 @@ bool GetRealUnlockState(AppId_t appId, uint32_t steamId3,
         if (std::filesystem::is_regular_file(p, ec)) bestPath = p;
     }
     if (bestPath.empty()) {
-        // 扫描 UserGameStats_*_<appid>.bin，取 mtime 最新的（当前活跃账号
-        // 的存档总会随解锁刷新，所以最新的一定是本账号的）
+        // Scan UserGameStats_*_<appid>.bin and take the newest mtime (the active account's save
+        // is always refreshed on unlock, so the newest one is this account's)
         std::error_code ec;
         std::filesystem::file_time_type bestTime{};
         for (const auto& entry : std::filesystem::directory_iterator(statsDir, ec)) {
             if (ec) break;
             if (!entry.is_regular_file(ec)) continue;
             const std::string name = entry.path().filename().string();
-            // 前缀 UserGameStats_ 后缀 _<appid>.bin
+            // prefix UserGameStats_, suffix _<appid>.bin
             const std::string prefix = "UserGameStats_";
             const std::string suffix  = "_" + std::to_string(static_cast<unsigned>(appId)) + ".bin";
             if (name.size() <= prefix.size() + suffix.size()) continue;
@@ -401,7 +404,7 @@ bool GetRealUnlockState(AppId_t appId, uint32_t steamId3,
             if (name.compare(name.size() - suffix.size(), suffix.size(), suffix) != 0) continue;
             if (name.compare(prefix.size(), name.size() - prefix.size() - suffix.size(),
                              "Schema") == 0)
-                continue;                                     // 排除 schema 文件本身
+                continue;                                     // skip the schema file itself
             const auto t = entry.last_write_time(ec);
             if (ec) continue;
             if (bestPath.empty() || t > bestTime) {
@@ -414,7 +417,7 @@ bool GetRealUnlockState(AppId_t appId, uint32_t steamId3,
     {
         LOG_ACHIEVEMENT_WARN("GetRealUnlockState: archive not found appId={} steamId3={}",
                              appId, steamId3);
-        return false;                                         // 连存档都没有 → 无法确定
+        return false;                                         // no save at all -> cannot determine
     }
 
     KVNode statsRoot;
@@ -423,8 +426,8 @@ bool GetRealUnlockState(AppId_t appId, uint32_t steamId3,
         return false;
     }
 
-    // 存档结构：cache → <stat 索引> → { data/pendingbits, AchievementTimes{...} }
-    // DFS 找每个 stat 索引对应的解锁位图与时间表
+    // Save layout: cache → <stat index> → { data/pendingbits, AchievementTimes{...} }
+    // DFS to find the unlock bitmap and time table for each stat index
     std::unordered_map<std::string, const KVNode*> statNodes;
     std::function<void(const KVNode&)> walk = [&](const KVNode& node) {
         for (const auto& child : node.children) {
@@ -438,7 +441,7 @@ bool GetRealUnlockState(AppId_t appId, uint32_t steamId3,
     if (statNodes.empty())
         LOG_ACHIEVEMENT_WARN("GetRealUnlockState: no stat nodes found in archive: {}", bestPath);
 
-    // ── 3. 合成 internal_name → 解锁状态 ────────────────────────────
+    // ── 3. combine internal_name → unlock state ────────────────────────────
     for (const auto& bit : bits) {
         RealUnlock u;
         const auto statIt = statNodes.find(bit.statName);
@@ -451,7 +454,7 @@ bool GetRealUnlockState(AppId_t appId, uint32_t steamId3,
                 hasMask = true;
             }
             if (const KVNode* d = statNode->Find("data")) {
-                mask = static_cast<uint32_t>(d->int32Value);   // data 是已提交状态
+                mask = static_cast<uint32_t>(d->int32Value);   // data is the committed state
                 hasMask = true;
             }
             if (hasMask)

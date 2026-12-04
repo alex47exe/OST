@@ -22,11 +22,12 @@ struct ParsedUrl {
     bool valid = false;
 };
 
-// 系统代理到底开没开。
-// WinHTTP 的 WINHTTP_ACCESS_TYPE_DEFAULT_PROXY 只认 ProxyServer 这个字符串，
-// 不管 ProxyEnable 是不是 0。代理软件关掉之后通常只在注册表留下服务器地址，
-// 于是每次请求都会去连一个没人监听的端口，一路卡到超时。
-// 这里按 ProxyEnable 判断：它是系统里真正控制代理开关的那一项。
+// Whether a system proxy is actually on.
+// WinHTTP's WINHTTP_ACCESS_TYPE_DEFAULT_PROXY only honours the ProxyServer string and ignores
+// whether ProxyEnable is 0. Proxy software usually leaves just the server address in the registry
+// after it is switched off, so every request tries to reach a port nobody listens on and hangs
+// until it times out. Decide on ProxyEnable here: that is the value that actually controls the
+// system proxy switch.
 bool SystemProxyEnabled() {
     DWORD enabled = 0;
     DWORD size = sizeof(enabled);

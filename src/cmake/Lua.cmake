@@ -7,9 +7,11 @@ endif()
 include(FetchCache)
 include(FetchContent)
 
-# 官方站偶尔会返回 5xx，CI 是全新环境每次都现下，撞上就直接构建失败。
-# 备用地址取官方镜像，包结构和主站一致（源码在同名的 src/ 子目录下）。
-# GitHub 上的 tag 包把源码放在仓库根目录，换过去会找不到文件，不能用。
+# The official site occasionally returns 5xx, and CI always starts from a clean environment and
+# downloads every time, so one hit fails the build. The fallback address uses the official mirror,
+# whose package layout matches the main site (sources live under a same-named src/ subdirectory).
+# A GitHub tag archive puts the sources at the repository root instead, which breaks the lookup, so
+# it cannot be used.
 FetchContent_Declare(
     lua
     URL https://www.lua.org/ftp/lua-5.5.0.tar.gz
