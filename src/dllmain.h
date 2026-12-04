@@ -51,9 +51,4 @@ inline char ConfigPath[kRuntimePathCapacity]       = {};
 // The fake AppId used by -onlinefix (SpaceWar).
 constexpr AppId_t kOnlineFixAppId = 480;
 
-// Family-shared + lua games are reported under this AppId so the server does not bill the
-// shared license. It is an impossible ID: a real AppId would be broadcast as usual, while
-// this unresolvable one neither takes a slot nor shows up on the friends side.
-constexpr AppId_t kFamilySharedMaskAppId = 0x7FFFFFFF;
-
 #endif // DLLMAIN_H

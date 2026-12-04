@@ -1,5 +1,6 @@
 #include "Hooks_NetPacket.h"
 #include "Utils/SteamMetadata/ManifestClient.h"
+#include "Utils/SteamMetadata/StatsSchemaCache.h"
 #include "Utils/Config/Config.h"
 #include "Hooks_Misc.h"
 #include "Hooks_Package.h"
@@ -14,11 +15,13 @@
 #include <chrono>
 #include <excpt.h>
 #include <cstring>
+#include <ctime>
 #include <deque>
 #include <filesystem>
 #include <format>
 #include <future>
 #include <mutex>
+#include <string>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
@@ -210,6 +213,9 @@ namespace {
     // ── Hash constants for target_job_name dispatch ─────────────
     constexpr uint32 HASH_JOB_NotifyRunningApps = Fnv1aHash("FamilyGroupsClient.NotifyRunningApps#1");
     constexpr uint32 HASH_JOB_GetUserStats = Fnv1aHash("Player.GetUserStats#1");
+    constexpr uint32 HASH_JOB_GetAchievementsProgress = Fnv1aHash("Player.GetAchievementsProgress#1");
+    constexpr uint32 HASH_JOB_GetGameAchievements = Fnv1aHash("Player.GetGameAchievements#1");
+    constexpr uint32 HASH_JOB_GetUserAchievements = Fnv1aHash("Player.GetUserAchievements#1");
     constexpr uint32 HASH_JOB_GetManifestRequestCode = Fnv1aHash("ContentServerDirectory.GetManifestRequestCode#1");
 
 } // anonymous namespace
@@ -496,6 +502,440 @@ namespace Hooks_NetPacket_UserStats {
 
 
 // ════════════════════════════════════════════════════════════════
+//  Hooks_NetPacket_AchievementsProgress
+//
+//  2026-11 Steam 客户端"成就合集"改版后，库界面游戏页的成就进度展示
+//  （游戏时间旁边那块）改走 Player.GetAchievementsProgress#1 批量查询，
+//  服务器对未拥有的 app 不返回数据，假入库游戏的成就面板因此消失。
+//
+//  Send: eMsg 151 (Player.GetAchievementsProgress#1)
+//        只记录 jobid_source -> 请求里的假入库 appid，不改请求本体，
+//        保证同一批请求里正版游戏的进度数据不受影响。
+//  Recv: eMsg 147 (Player.GetAchievementsProgress#1)
+//        匹配 jobid 后，为假入库 app 补写/覆盖 AchievementProgress 条目：
+//          total   ← 本地 schema 缓存（appcache/stats/UserGameStatsSchema_<appid>.bin）
+//          unlocked ← CloudRedirect 启用时用其同步的成就状态；
+//                     未启用时按旧版"捐赠者满进度"语义置为 total。
+//        头部 eresult 补成 OK。
+//  818/819（游戏内解锁）与 5466（存储上报）路径一概不动。
+// ════════════════════════════════════════════════════════════════
+namespace Hooks_NetPacket_AchievementsProgress {
+
+    // jobid_source -> 待注入的假入库 appid（响应到达即消费）
+    std::unordered_map<uint64, std::vector<AppId_t>> g_JobIdToLuaAppIds;
+    constexpr size_t kMaxJobEntries = 1024;
+
+    bool HandleSend(const uint8* pBody, uint32 cbBody,
+                    const uint8* pHdr, uint32 cbHdr)
+    {
+        CPlayer_GetAchievementsProgress_Request req;
+        if (!req.ParseFromArray(pBody, cbBody)) {
+            LOG_ACHIEVEMENT_WARN("AchievementsProgress request: failed to ParseFromArray");
+            return false;
+        }
+        LOG_ACHIEVEMENT_DEBUG("AchievementsProgress request: appids={}", req.appids().size());
+
+        // 收集请求里处于假入库名单且未真实拥有的 appid
+        std::vector<AppId_t> luaApps;
+        for (uint32 raw : req.appids()) {
+            const AppId_t appId = static_cast<AppId_t>(raw);
+            if (LuaConfig::HasDepot(appId))
+                luaApps.push_back(appId);
+        }
+        if (luaApps.empty())
+            return false;
+
+        CMsgProtoBufHeader hdr;
+        if (!hdr.ParseFromArray(pHdr, cbHdr) || !hdr.has_jobid_source()) {
+            LOG_ACHIEVEMENT_WARN("AchievementsProgress request: no jobid_source, skip");
+            return false;
+        }
+
+        if (g_JobIdToLuaAppIds.size() >= kMaxJobEntries)
+            g_JobIdToLuaAppIds.clear();
+        g_JobIdToLuaAppIds[hdr.jobid_source()] = std::move(luaApps);
+        LOG_ACHIEVEMENT_DEBUG("AchievementsProgress request: stored jobid={} ({} lua app(s))",
+                              hdr.jobid_source(), g_JobIdToLuaAppIds[hdr.jobid_source()].size());
+        return false;   // 请求本体不改
+    }
+
+    void HandleRecv(const uint8* pHdr, uint32 cbHdr,
+                    const uint8* pBody, uint32 cbBody)
+    {
+        CMsgProtoBufHeader hdrMsg;
+        if (!hdrMsg.ParseFromArray(pHdr, cbHdr)) {
+            LOG_ACHIEVEMENT_WARN("AchievementsProgress response: failed to ParseFromArray header");
+            return;
+        }
+
+        std::vector<AppId_t> luaApps;
+        if (hdrMsg.has_jobid_target()) {
+            const uint64 jobId = hdrMsg.jobid_target();
+            const auto it = g_JobIdToLuaAppIds.find(jobId);
+            if (it == g_JobIdToLuaAppIds.end())
+                return;   // 不是我们记录过的请求，原样放行
+            luaApps = std::move(it->second);
+            g_JobIdToLuaAppIds.erase(it);
+        } else {
+            return;
+        }
+
+        CPlayer_GetAchievementsProgress_Response resp;
+        if (!resp.ParseFromArray(pBody, cbBody)) {
+            LOG_ACHIEVEMENT_WARN("AchievementsProgress response: failed to ParseFromArray body");
+            return;
+        }
+
+        const uint32_t now = static_cast<uint32_t>(time(nullptr));
+        bool changed = false;
+
+        for (AppId_t appId : luaApps) {
+            uint32_t total = 0;
+            if (!StatsSchemaCache::GetAchievementTotal(appId, total) || total == 0) {
+                // 本地没有 schema 就不知道总数，注入反而会显示 0/0，
+                // 不如维持现状（无面板）。schema 在游戏跑过一次后就会出现。
+                LOG_ACHIEVEMENT_DEBUG("AchievementsProgress response: appId={} has no local schema, skip",
+                                      appId);
+                continue;
+            }
+
+            uint32_t unlocked = total;
+            if (CloudRedirectHost::IsActive()) {
+                CloudRedirectHost::AchievementBlock blocks[64];
+                const uint32_t n = CloudRedirectHost::GetAchievements(appId, blocks, 64);
+                uint32_t crUnlocked = 0;
+                for (uint32_t i = 0; i < n; i++) {
+                    uint32_t bits = blocks[i].bits;
+                    while (bits) { crUnlocked += bits & 1u; bits >>= 1; }
+                }
+                if (n > 0) {
+                    unlocked = (crUnlocked < total) ? crUnlocked : total;
+                    LOG_ACHIEVEMENT_DEBUG("AchievementsProgress response: appId={} CR unlocked={}/{}",
+                                          appId, crUnlocked, total);
+                }
+            }
+
+            // 覆盖已有条目，否则追加
+            CPlayer_GetAchievementsProgress_Response_AchievementProgress* entry = nullptr;
+            for (auto& p : *resp.mutable_achievement_progress()) {
+                if (p.appid() == appId) { entry = &p; break; }
+            }
+            if (!entry)
+                entry = resp.add_achievement_progress();
+
+            entry->set_appid(appId);
+            entry->set_unlocked(unlocked);
+            entry->set_total(total);
+            entry->set_percentage(static_cast<float>(unlocked) * 100.0f / static_cast<float>(total));
+            entry->set_all_unlocked(unlocked >= total);
+            entry->set_cache_time(now);
+            changed = true;
+            LOG_ACHIEVEMENT_DEBUG("AchievementsProgress response: injected appId={} {}/{}",
+                                  appId, unlocked, total);
+        }
+
+        if (!changed)
+            return;
+
+        // 头部 eresult 补成 OK（批请求含正版 app 时服务器通常已回 OK，此处兜底）
+        hdrMsg.set_eresult(static_cast<int32_t>(k_EResultOK));
+        g_cbNewHdr = static_cast<uint32>(hdrMsg.ByteSizeLong());
+        if (g_cbNewHdr > kMaxHdrSize || !hdrMsg.SerializeToArray(g_NewHdr, kMaxHdrSize))
+            return;
+        g_NeedReplaceHdr = true;
+
+        const auto newSize = resp.ByteSizeLong();
+        if (newSize > sizeof(g_NewBody)) {
+            LOG_ACHIEVEMENT_WARN("AchievementsProgress response: modified message too large ({} bytes)", newSize);
+            g_NeedReplaceHdr = false;
+            return;
+        }
+        if (!resp.SerializeToArray(g_NewBody, sizeof(g_NewBody))) {
+            g_NeedReplaceHdr = false;
+            return;
+        }
+        g_cbNewBody = static_cast<uint32>(newSize);
+        g_NeedReplaceBody = true;
+        LOG_ACHIEVEMENT_DEBUG("AchievementsProgress response: patched ({} entries)", resp.achievement_progress().size());
+    }
+
+} // namespace Hooks_NetPacket_AchievementsProgress
+
+// ════════════════════════════════════════════════════════════════
+// Hooks_NetPacket_UserAchievements — 2026-11 成就改版后假入库游戏的
+// 库界面成就面板修复（实测版）。
+//
+// netpacket.log 实测（打开假入库游戏页 22:14:41）：
+//   Player.GetGameAchievements#1               → 成就定义，服务器不校验
+//                                                所有权，6843 字节成功返回
+//   Player.GetGlobalAchievementPercentages#1   → 全服百分比，成功
+//   Player.GetUserAchievements#1               → 玩家解锁状态，未拥有 app
+//                                                返回空 body，面板因此消失
+// （Player.GetAchievementsProgress#1 在当前客户端流程中不会被发出，
+//   见上方旧命名空间，保留作为前瞻防御，不参与本次修复。）
+//
+// 注入方案：
+//  1. GetGameAchievements 发送侧记录 jobid→假入库 appid；接收侧解析
+//     成就定义，缓存 internal_key/进度上限/分组/schema_hash。
+//  2. GetUserAchievements 接收侧按缓存合成"满进度"响应（unlocked=true、
+//     unlock_time=now、进度=max、分组全部完成），头部 eresult 补 OK。
+//     缓存缺失（定义未到过）时维持现状不注入。
+//  818/819（游戏内解锁）与 5466（存储上报）路径一概不动。
+// ════════════════════════════════════════════════════════════════
+namespace Hooks_NetPacket_UserAchievements {
+
+    struct AchDef {
+        uint32_t internal_key = 0;
+        std::string internal_name;      // schema internal_name，连接本地解锁存档的键
+        uint32_t groupid = 0;
+        int32_t  max_progress_int = 0;
+        float    max_progress_float = 0.0f;
+    };
+
+    struct GroupDef {
+        uint32_t groupid = 0;
+        uint32_t total_achievements = 0;
+    };
+
+    struct GameAchCache {
+        std::vector<AchDef> achievements;
+        std::vector<GroupDef> groups;
+        int32_t  schema_version = 0;
+        uint32_t schema_hash = 0;
+    };
+
+    // 发送/接收都在 CM 网络线程上串行执行（实测 tid 一致），无需加锁。
+    std::unordered_map<AppId_t, GameAchCache> g_GameAchCache;   // appid → 成就定义
+    std::unordered_map<uint64, AppId_t> g_GameAchJobIds;        // GetGameAchievements jobid → appid
+    std::unordered_map<uint64, AppId_t> g_UserAchJobIds;        // GetUserAchievements jobid → appid
+    constexpr size_t kMaxJobEntries = 256;
+
+    void TrimJobMap(std::unordered_map<uint64, AppId_t>& m) {
+        if (m.size() >= kMaxJobEntries)
+            m.clear();
+    }
+
+    // ── Send: Player.GetGameAchievements#1（只记录，不改请求）────
+    bool HandleSend_GameAchievements(const uint8* pBody, uint32 cbBody,
+                                     const uint8* pHdr, uint32 cbHdr)
+    {
+        CPlayer_GetGameAchievements_Request req;
+        if (!req.ParseFromArray(pBody, cbBody)) {
+            LOG_ACHIEVEMENT_WARN("GetGameAchievements request: failed to ParseFromArray");
+            return false;
+        }
+        if (!req.has_appid())
+            return false;
+        const AppId_t appId = req.appid();
+        if (!LuaConfig::HasDepot(appId))
+            return false;                    // 只关心假入库游戏
+        if (req.hash_only())
+            return false;                    // 只要 hash 的响应没有定义可缓存
+
+        CMsgProtoBufHeader hdr;
+        if (!hdr.ParseFromArray(pHdr, cbHdr) || !hdr.has_jobid_source())
+            return false;
+
+        TrimJobMap(g_GameAchJobIds);
+        g_GameAchJobIds[hdr.jobid_source()] = appId;
+        LOG_ACHIEVEMENT_DEBUG("GetGameAchievements request: stored jobid={} -> appid={}",
+                              hdr.jobid_source(), appId);
+        return false;                        // 请求本体不改
+    }
+
+    // ── Send: Player.GetUserAchievements#1（只记录，不改请求）────
+    bool HandleSend_GetUserAchievements(const uint8* pBody, uint32 cbBody,
+                                        const uint8* pHdr, uint32 cbHdr)
+    {
+        CPlayer_GetUserAchievements_Request req;
+        if (!req.ParseFromArray(pBody, cbBody)) {
+            LOG_ACHIEVEMENT_WARN("GetUserAchievements request: failed to ParseFromArray");
+            return false;
+        }
+        if (!req.has_appid())
+            return false;
+        const AppId_t appId = req.appid();
+        if (!LuaConfig::HasDepot(appId))
+            return false;
+
+        CMsgProtoBufHeader hdr;
+        if (!hdr.ParseFromArray(pHdr, cbHdr) || !hdr.has_jobid_source())
+            return false;
+
+        TrimJobMap(g_UserAchJobIds);
+        g_UserAchJobIds[hdr.jobid_source()] = appId;
+        LOG_ACHIEVEMENT_DEBUG("GetUserAchievements request: stored jobid={} -> appid={}",
+                              hdr.jobid_source(), appId);
+        return false;                        // 请求本体不改
+    }
+
+    // ── Recv: Player.GetGameAchievements#1（缓存成就定义）────────
+    void HandleRecv_GameAchievements(const uint8* pHdr, uint32 cbHdr,
+                                     const uint8* pBody, uint32 cbBody)
+    {
+        CMsgProtoBufHeader hdrMsg;
+        if (!hdrMsg.ParseFromArray(pHdr, cbHdr))
+            return;
+        AppId_t appId = 0;
+        if (hdrMsg.has_jobid_target()) {
+            const auto it = g_GameAchJobIds.find(hdrMsg.jobid_target());
+            if (it == g_GameAchJobIds.end())
+                return;                      // 不是我们记录过的请求
+            appId = it->second;
+            g_GameAchJobIds.erase(it);
+        } else {
+            return;
+        }
+
+        CPlayer_GetGameAchievements_Response resp;
+        if (!resp.ParseFromArray(pBody, cbBody)) {
+            LOG_ACHIEVEMENT_WARN("GetGameAchievements response: failed to ParseFromArray");
+            return;
+        }
+
+        GameAchCache cache;
+        cache.schema_version = resp.has_schema_version() ? resp.schema_version() : 0;
+        cache.schema_hash = resp.has_schema_hash() ? resp.schema_hash() : 0;
+        cache.achievements.reserve(resp.achievements().size());
+        for (const auto& a : resp.achievements()) {
+            AchDef def;
+            def.internal_key = a.internal_key();
+            def.internal_name = a.internal_name();
+            def.groupid = a.groupid();
+            def.max_progress_int = a.max_progress_int();
+            def.max_progress_float = a.max_progress_float();
+            cache.achievements.push_back(def);
+        }
+        for (const auto& g : resp.groups()) {
+            GroupDef gd;
+            gd.groupid = g.groupid();
+            gd.total_achievements = g.total_achievements();
+            cache.groups.push_back(gd);
+        }
+
+        g_GameAchCache[appId] = std::move(cache);
+        LOG_ACHIEVEMENT_DEBUG("GetGameAchievements response: cached appId={} ach={} groups={} schemaHash={:#x}",
+                              appId, g_GameAchCache[appId].achievements.size(),
+                              g_GameAchCache[appId].groups.size(),
+                              g_GameAchCache[appId].schema_hash);
+    }
+
+    // ── Recv: Player.GetUserAchievements#1（合成满进度响应）──────
+    void HandleRecv_GetUserAchievements(const uint8* pHdr, uint32 cbHdr,
+                                        const uint8* pBody, uint32 cbBody)
+    {
+        CMsgProtoBufHeader hdrMsg;
+        if (!hdrMsg.ParseFromArray(pHdr, cbHdr))
+            return;
+        AppId_t appId = 0;
+        if (hdrMsg.has_jobid_target()) {
+            const auto it = g_UserAchJobIds.find(hdrMsg.jobid_target());
+            if (it == g_UserAchJobIds.end())
+                return;
+            appId = it->second;
+            g_UserAchJobIds.erase(it);
+        } else {
+            return;
+        }
+        if (!LuaConfig::HasDepot(appId))
+            return;                          // 正版游戏原样放行
+
+        const auto cacheIt = g_GameAchCache.find(appId);
+        if (cacheIt == g_GameAchCache.end() || cacheIt->second.achievements.empty()) {
+            LOG_ACHIEVEMENT_DEBUG("GetUserAchievements response: appId={} no cached definitions, skip",
+                                  appId);
+            return;                          // 没有定义就不注入，维持现状
+        }
+        const GameAchCache& cache = cacheIt->second;
+
+        // ── v1.6.4: 优先用本地真实解锁状态 ─────────────────────────
+        // 数据源 UserGameStats_<id3>_<appid>.bin（游戏内 818/819 解锁的落盘
+        // 记录，按 mtime 缓存，解锁新成就后下一次查询立刻生效）。
+        // 拿不到时退回 v1.6.3 的满进度语义（捐赠者旧版行为）。
+        std::unordered_map<std::string, StatsSchemaCache::RealUnlock> realState;
+        const bool haveRealState = StatsSchemaCache::GetRealUnlockState(
+            appId,
+            hdrMsg.has_steamid()
+                ? static_cast<uint32_t>(hdrMsg.steamid() & 0xFFFFFFFFu)
+                : 0,
+            realState);
+        LOG_ACHIEVEMENT_DEBUG("GetUserAchievements response: appId={} realState={} ({} entries)",
+                              appId, haveRealState ? "yes" : "no", realState.size());
+
+        CPlayer_GetUserAchievements_Response resp;
+        const uint32_t now = static_cast<uint32_t>(time(nullptr));
+        // 每个分组的完成数/完成时间（分组 id → {完成数, 最近解锁时间}）
+        std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>> groupDone;
+        for (const auto& def : cache.achievements) {
+            auto* entry = resp.add_achievements();
+            entry->set_internal_key(def.internal_key);
+
+            bool unlocked = true;                       // 兜底：满进度语义
+            uint32_t unlockTime = now;
+            if (haveRealState) {
+                const auto it = realState.find(def.internal_name);
+                if (it != realState.end()) {            // schema 映射成功 → 用真实值
+                    unlocked = it->second.unlocked;
+                    unlockTime = it->second.unlock_time;
+                }                                       // 映射失败的单项维持满进度
+            }
+            entry->set_unlocked(unlocked);
+            entry->set_unlock_time(unlockTime);
+            if (unlocked) {
+                if (def.max_progress_int > 0)
+                    entry->set_progress_int(def.max_progress_int);
+                if (def.max_progress_float > 0.0f)
+                    entry->set_progress_float(def.max_progress_float);
+                auto& done = groupDone[def.groupid];
+                done.first += 1;
+                if (unlockTime > done.second)
+                    done.second = unlockTime;
+            } else {
+                entry->set_progress_int(0);
+                entry->set_progress_float(0.0f);
+            }
+        }
+        resp.set_schema_version(cache.schema_version);
+        resp.set_schema_hash(cache.schema_hash);
+        for (const auto& gd : cache.groups) {
+            auto* g = resp.add_groups();
+            g->set_groupid(gd.groupid);
+            g->set_is_achievable(true);
+            const auto done = groupDone.find(gd.groupid);
+            const uint32_t completed = (done != groupDone.end()) ? done->second.first : 0;
+            const uint32_t lastTime = (done != groupDone.end()) ? done->second.second : 0;
+            g->set_completed_achievements(completed);
+            g->set_is_completed(gd.total_achievements > 0 && completed >= gd.total_achievements);
+            g->set_time_completed(g->is_completed() ? lastTime : 0);
+        }
+
+        hdrMsg.set_eresult(static_cast<int32_t>(k_EResultOK));
+        g_cbNewHdr = static_cast<uint32>(hdrMsg.ByteSizeLong());
+        if (g_cbNewHdr > kMaxHdrSize || !hdrMsg.SerializeToArray(g_NewHdr, kMaxHdrSize))
+            return;
+        g_NeedReplaceHdr = true;
+
+        const auto newSize = resp.ByteSizeLong();
+        if (newSize > sizeof(g_NewBody)) {
+            LOG_ACHIEVEMENT_WARN("GetUserAchievements response: synthesized message too large ({} bytes)",
+                                 newSize);
+            g_NeedReplaceHdr = false;
+            return;
+        }
+        if (!resp.SerializeToArray(g_NewBody, sizeof(g_NewBody))) {
+            g_NeedReplaceHdr = false;
+            return;
+        }
+        g_cbNewBody = static_cast<uint32>(newSize);
+        g_NeedReplaceBody = true;
+        LOG_ACHIEVEMENT_DEBUG("GetUserAchievements response: injected appId={} achievements={} groups={}",
+                              appId, resp.achievements().size(), resp.groups().size());
+    }
+
+} // namespace Hooks_NetPacket_UserAchievements
+
+
+// ════════════════════════════════════════════════════════════════
 //  Hooks_NetPacket_ETicket
 //
 //  Incoming: CMsgClientRequestEncryptedAppTicketResponse (eMsg 5527)
@@ -584,7 +1024,91 @@ namespace Hooks_NetPacket_FamilySharing {
                            msg.has_seconds_left() ? msg.seconds_left() : -1, detail);
     }
 
-    // The running list is logged, never modified, to confirm how the server judges slot occupancy.
+    // 停玩通知里如果点了名要停我们配置过的游戏，把那条指令摘掉。
+    // 服务端按自己的账本发这个通知，但游戏该不该停由本地决定，
+    // 不理会它就能让那局继续跑下去。
+    bool FilterStopPlaying(const uint8* pBody, uint32 cbBody)
+    {
+        if (!Config::GetFamilyShareEnabled()) return false;
+        const Config::FamilyShareSettings settings = Config::GetFamilyShareSettings();
+        if (settings.appIds.empty()) return false;
+
+        CMsgClientSharedLibraryStopPlaying msg;
+        if (!msg.ParseFromArray(pBody, cbBody)) return false;
+
+        bool changed = false;
+        std::string removed;
+        for (int i = msg.stop_apps_size() - 1; i >= 0; --i) {
+            if (!msg.stop_apps(i).has_app_id()) continue;
+            const uint32_t appId = msg.stop_apps(i).app_id();
+            bool matched = false;
+            for (uint32_t target : settings.appIds) {
+                if (target == appId) { matched = true; break; }
+            }
+            if (!matched) continue;
+            if (!removed.empty()) removed += ", ";
+            removed += std::to_string(appId);
+            msg.mutable_stop_apps()->DeleteSubrange(i, 1);
+            changed = true;
+        }
+        if (!changed) return false;
+
+        // 删空了要一并清掉倒计时，否则 Steam 还会按剩下的时间走停玩流程。
+        if (msg.stop_apps_size() == 0) msg.clear_seconds_left();
+
+        if (msg.ByteSizeLong() > kMaxBodySize ||
+            !msg.SerializeToArray(g_NewBody, kMaxBodySize)) {
+            LOG_NETPACKET_WARN("FamilySharing: failed to encode filtered StopPlaying");
+            return false;
+        }
+        g_cbNewBody = static_cast<uint32>(msg.ByteSizeLong());
+        LOG_NETPACKET_INFO("FamilySharing: StopPlaying filtered [{}], {} entries left",
+                           removed, msg.stop_apps_size());
+        return true;
+    }
+
+    // 运行状态通知里如果把我们配置过的游戏标成被别人占用，把占用信息清掉。
+    // 这条通知是服务器按共享账本推的，清掉之后本地就不会进入等待/被踢的流程，
+    // 两边同时跑也不会因此中断。
+    bool FilterRunningApps(const uint8* pBody, uint32 cbBody)
+    {
+        if (!Config::GetFamilyShareEnabled()) return false;
+        const Config::FamilyShareSettings settings = Config::GetFamilyShareSettings();
+        if (settings.appIds.empty()) return false;
+
+        CFamilyGroupsClient_NotifyRunningApps_Notification notify;
+        if (!notify.ParseFromArray(pBody, cbBody)) return false;
+
+        bool changed = false;
+        std::string cleared;
+        for (auto& app : *notify.mutable_running_apps()) {
+            if (!app.has_appid()) continue;
+            const uint32_t appId = app.appid();
+            bool target = false;
+            for (uint32_t id : settings.appIds) {
+                if (id == appId) { target = true; break; }
+            }
+            if (!target) continue;
+            if (!app.is_locked() && app.playing_members_size() == 0) continue;
+            if (!cleared.empty()) cleared += ", ";
+            cleared += std::to_string(appId);
+            app.set_is_locked(false);
+            app.clear_playing_members();
+            changed = true;
+        }
+        if (!changed) return false;
+
+        if (notify.ByteSizeLong() > kMaxBodySize ||
+            !notify.SerializeToArray(g_NewBody, kMaxBodySize)) {
+            LOG_NETPACKET_WARN("FamilySharing: failed to encode filtered NotifyRunningApps");
+            return false;
+        }
+        g_cbNewBody = static_cast<uint32>(notify.ByteSizeLong());
+        LOG_NETPACKET_INFO("FamilySharing: NotifyRunningApps cleared lock [{}]", cleared);
+        return true;
+    }
+
+    // 运行列表只记录不修改，用于确认服务器对占用名额的判定。
     void LogRunningApps(const uint8* pBody, uint32 cbBody)
     {
         CFamilyGroupsClient_NotifyRunningApps_Notification notify;
@@ -1111,12 +1635,13 @@ namespace Hooks_NetPacket_OnlineFix {
         // Rich Presence: rewrite topmost unowned game to use the first
         // available shortcut's game_id so the server broadcasts it as a
         // non-Steam game. Falls back to 480 if no shortcuts registered.
-        // This block runs before the Family Sharing handling and takes priority: with friend broadcast on, the
-        // broadcast wins; after the 480 rewrite the later branches read the new value and leave it alone.
-        // With broadcast off the whole block is skipped, so only Family Sharing + lua reaches the substitute-id branch.
+        // 只对真正靠假许可跑起来的游戏改写。账号本来就有这份许可的（自己买的、
+        // 家庭库里借来的）要原样透传：它在 Steam 那边有完整记录，播报本来就能
+        // 正常显示，改写反而会让好友看到一个占位 id，而且客户端和服务器对不上。
         if (broadcast && !didBroadcastRewrite) {
             AppId_t trackedId = Hooks_NetPacket_RichPresence::g_PlayingAppId;
-            if (trackedId != 0 && trackedId != kOnlineFixAppId && msg.games_played_size() > 0) {
+            if (trackedId != 0 && trackedId != kOnlineFixAppId && msg.games_played_size() > 0 &&
+                !Hooks_Package::HadNativeLicense(trackedId)) {
                 std::string name = Hooks_Misc::GetGameNameByAppID(trackedId);
                 if (!name.empty()) {
                     auto* topGame = msg.mutable_games_played(msg.games_played_size() - 1);
@@ -1137,62 +1662,6 @@ namespace Hooks_NetPacket_OnlineFix {
             }
         }
 
-        // Family Sharing report handling, split into four cases by two conditions:
-        // "is it in lua" and "does Steam treat it as borrowed":
-        //
-        //   self-owned + lua        : take the legitimate route, pass the message through unchanged (lua only adds DLC)
-        //   Family Sharing + lua    : rewrite to the substitute AppId. As soon as the server sees the real appid it
-        //                             books the shared license and consumes the lender's slot; after the rewrite it cannot tell.
-        //                             Unreachable with friend broadcast on, the broadcast block above already set 480.
-        //   lua only, fake license  : clear ownership, the server finds no license record for this AppId, no slot taken
-        //   Family Sharing only     : restore the real lender so client and server books match,
-        //                             otherwise the countdown ends in a disconnect; the slot is occupied per Steam rules
-        for (int i = 0; i < msg.games_played_size(); ++i) {
-            auto* game = msg.mutable_games_played(i);
-            const AppId_t playedAppId = static_cast<AppId_t>(game->game_id() & UINT32_MAX);
-            const AccountID_t reported = game->has_owner_id() ? game->owner_id() : 0;
-            const AccountID_t lender = Hooks_Package::GetFamilySharedOwner(playedAppId);
-            // Passing true to inLua excludes AppIds already marked as genuinely owned: a self-owned game is in
-            // lua only to add DLC, the main game takes the legitimate route and its report must not be touched.
-            const bool inLua = LuaConfig::HasDepot(playedAppId, true);
-
-            LOG_NETPACKET_DEBUG("FamilySharing: appid {} reported_owner={} lender_lookup={} inLua={}",
-                                playedAppId, reported, lender, inLua);
-
-            if (lender > 1 && inLua) {
-                // Shared game that also has lua: report it as the substitute AppId. As soon as the server sees the
-                // real appid it books the shared license and consumes the lender's slot; with another id it cannot tell.
-                // This AppId does not exist on the server, so it is neither broadcast nor tracked for playtime.
-                game->set_game_id(kFamilySharedMaskAppId);
-                // Leave game_extra_info empty: the server uses this field as the broadcast game name,
-                // filling it would tell friends what is being played, the opposite of "no broadcast".
-                game->clear_game_extra_info();
-                game->clear_owner_id();
-                patched = true;
-                LOG_NETPACKET_INFO("FamilySharing: appid {} -> {} (shared+lua, lender {})",
-                                   playedAppId, kFamilySharedMaskAppId, lender);
-                continue;
-            }
-
-            if (inLua) {
-                // lua-only fake license: clear ownership, and with no license for this AppId the server
-                // does not book it against a shared license. Self-owned cases were already filtered out
-                // by the owned check above, so everything reaching here really runs on a fake license.
-                if (reported != 0) {
-                    game->clear_owner_id();
-                    patched = true;
-                }
-                continue;
-            }
-
-            if (lender <= 1 || reported == lender) continue;
-
-            // Shared only, no lua: restore the real lender
-            game->set_owner_id(lender);
-            patched = true;
-            LOG_NETPACKET_INFO("FamilySharing: Restoring owner_id {} -> {} for game_id {}",
-                               reported, lender, playedAppId);
-        }
         if (!patched) return false;
 
         g_cbSendNewBody = static_cast<uint32>(msg.ByteSizeLong());
@@ -1206,6 +1675,52 @@ namespace Hooks_NetPacket_OnlineFix {
         }
 
         LOG_ONLINEFIX_DEBUG("OnlineFix: modified body:\n{}", msg.DebugString());
+        return true;
+    }
+
+    // 把指定 AppId 从运行中列表里摘掉，让服务器认为当前没有在玩这些游戏。
+    // 共享冲突那条租约是服务器依据这份上报建的，不上报就不会建。
+    // 列表空了也要照发：整条报文丢掉的话，服务器那边会留着上一次的上报状态。
+    bool FilterFamilyShare(const uint8* pBody, uint32 cbBody, const char* where)
+    {
+        if (!Config::GetFamilyShareEnabled()) return false;
+        const Config::FamilyShareSettings settings = Config::GetFamilyShareSettings();
+        if (settings.appIds.empty()) return false;
+
+        CMsgClientGamesPlayed msg;
+        if (!msg.ParseFromArray(pBody, cbBody)) return false;
+
+        const int before = msg.games_played_size();
+        std::string removed;
+        bool changed = false;
+        for (int i = msg.games_played_size() - 1; i >= 0; --i) {
+            const auto& game = msg.games_played(i);
+            const uint64_t id = game.game_id();
+            // CGameID 低位是 AppID，高位带类型；只处理普通 Steam 游戏，
+            // 快捷方式的低位碰巧相同不能算进来。
+            if (!game.has_game_id() || (id >> 24) != 0) continue;
+            const uint32_t appId = static_cast<uint32_t>(id);
+            bool matched = false;
+            for (uint32_t target : settings.appIds) {
+                if (target == appId) { matched = true; break; }
+            }
+            if (!matched) continue;
+            if (!removed.empty()) removed += ", ";
+            removed += std::to_string(appId);
+            msg.mutable_games_played()->DeleteSubrange(i, 1);
+            changed = true;
+        }
+        if (!changed) return false;
+
+        const uint64_t size = msg.ByteSizeLong();
+        if (size > kMaxBodySize || !msg.SerializeToArray(g_SendNewBody, kMaxBodySize)) {
+            LOG_NETPACKET_WARN("FamilyShare: failed to encode filtered body, keep original");
+            return false;
+        }
+
+        g_cbSendNewBody = static_cast<uint32>(size);
+        LOG_NETPACKET_INFO("FamilyShare: {} games_played {} -> {} removed [{}]", where, before,
+                           msg.games_played_size(), removed);
         return true;
     }
 
@@ -1508,11 +2023,27 @@ namespace {
         case HASH_JOB_GetUserStats:
             return Hooks_NetPacket_UserStats::HandleSend_GetUserStats(pBody, cbBody, pHdr, cbHdr);
 
+        case HASH_JOB_GetAchievementsProgress:
+            return Hooks_NetPacket_AchievementsProgress::HandleSend(pBody, cbBody, pHdr, cbHdr);
+
+        case HASH_JOB_GetGameAchievements:
+            return Hooks_NetPacket_UserAchievements::HandleSend_GameAchievements(pBody, cbBody, pHdr, cbHdr);
+
+        case HASH_JOB_GetUserAchievements:
+            return Hooks_NetPacket_UserAchievements::HandleSend_GetUserAchievements(pBody, cbBody, pHdr, cbHdr);
+
         case HASH_JOB_GetManifestRequestCode:
             return Hooks_NetPacket_Manifest::HandleSend(pBody, cbBody, pHdr, cbHdr);
 
         // ---- add new 151 service methods here ----
         }
+        // job 名版本号升位（#2 等）时按子串兜底，保证记录点不漏
+        if (std::string_view(targetJobName).find("GetAchievementsProgress") != std::string_view::npos)
+            return Hooks_NetPacket_AchievementsProgress::HandleSend(pBody, cbBody, pHdr, cbHdr);
+        if (std::string_view(targetJobName).find("GetGameAchievements") != std::string_view::npos)
+            return Hooks_NetPacket_UserAchievements::HandleSend_GameAchievements(pBody, cbBody, pHdr, cbHdr);
+        if (std::string_view(targetJobName).find("GetUserAchievements") != std::string_view::npos)
+            return Hooks_NetPacket_UserAchievements::HandleSend_GetUserAchievements(pBody, cbBody, pHdr, cbHdr);
         return false;
     }
 
@@ -1541,7 +2072,16 @@ namespace {
 
         case k_EMsgClientGamesPlayed:                 // 742
         case k_EMsgClientGamesPlayedWithDataBlob:     // 5410
-            g_NeedReplaceSend = Hooks_NetPacket_OnlineFix::HandleSend(pBody, cbBody, pHdr, cbHdr);
+            if (Hooks_NetPacket_OnlineFix::HandleSend(pBody, cbBody, pHdr, cbHdr)) {
+                g_NeedReplaceSend = true;
+            }
+            // 家庭共享过滤读的是上一段的结果：播报改写改过就用新内容，没改就用原文。
+            // 两个开关互不影响，播报改写关着时这边照样单独生效。
+            if (Hooks_NetPacket_OnlineFix::FilterFamilyShare(
+                    g_NeedReplaceSend ? g_SendNewBody : pBody,
+                    g_NeedReplaceSend ? g_cbSendNewBody : cbBody, "send")) {
+                g_NeedReplaceSend = true;
+            }
             return;
 
         case k_EMsgClientRichPresenceUpload:           // 7501
@@ -1576,10 +2116,23 @@ namespace {
 
         case HASH_JOB_NotifyRunningApps:
             Hooks_NetPacket_FamilySharing::LogRunningApps(pBody, cbBody);
+            g_NeedReplaceBody = Hooks_NetPacket_FamilySharing::FilterRunningApps(pBody, cbBody);
             return;
 
         case HASH_JOB_GetUserStats:
             Hooks_NetPacket_UserStats::HandleRecv_GetUserStatsResponse(pHdr, cbHdr, pBody, cbBody);
+            return;
+
+        case HASH_JOB_GetAchievementsProgress:
+            Hooks_NetPacket_AchievementsProgress::HandleRecv(pHdr, cbHdr, pBody, cbBody);
+            return;
+
+        case HASH_JOB_GetGameAchievements:
+            Hooks_NetPacket_UserAchievements::HandleRecv_GameAchievements(pHdr, cbHdr, pBody, cbBody);
+            return;
+
+        case HASH_JOB_GetUserAchievements:
+            Hooks_NetPacket_UserAchievements::HandleRecv_GetUserAchievements(pHdr, cbHdr, pBody, cbBody);
             return;
 
         case HASH_JOB_GetManifestRequestCode:
@@ -1591,6 +2144,18 @@ namespace {
             // Fall back to a substring match when the job name carries a version suffix, so no observation point is missed
             if (std::string_view(targetJobName).find("NotifyRunningApps") != std::string_view::npos) {
                 Hooks_NetPacket_FamilySharing::LogRunningApps(pBody, cbBody);
+                return;
+            }
+            if (std::string_view(targetJobName).find("GetAchievementsProgress") != std::string_view::npos) {
+                Hooks_NetPacket_AchievementsProgress::HandleRecv(pHdr, cbHdr, pBody, cbBody);
+                return;
+            }
+            if (std::string_view(targetJobName).find("GetGameAchievements") != std::string_view::npos) {
+                Hooks_NetPacket_UserAchievements::HandleRecv_GameAchievements(pHdr, cbHdr, pBody, cbBody);
+                return;
+            }
+            if (std::string_view(targetJobName).find("GetUserAchievements") != std::string_view::npos) {
+                Hooks_NetPacket_UserAchievements::HandleRecv_GetUserAchievements(pHdr, cbHdr, pBody, cbBody);
                 return;
             }
             break;
@@ -1664,8 +2229,8 @@ namespace {
             return;
 
         case k_EMsgClientSharedLibraryStopPlaying:     // 9406
-            // The stop-playing notification still goes to Steam as usual; here we only log its content.
             Hooks_NetPacket_FamilySharing::LogStopPlaying(pBody, cbBody);
+            g_NeedReplaceBody = Hooks_NetPacket_FamilySharing::FilterStopPlaying(pBody, cbBody);
             return;
 
         case k_EMsgClientPersonaState:                 // 766

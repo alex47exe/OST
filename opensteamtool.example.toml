@@ -7,7 +7,8 @@
 # defaults are used instead, so check the log after editing.
 
 [log]
-# Log verbosity for all module logs (Debug build only; Release builds compile logging out).
+# Log verbosity for all module logs (compiled into every configuration, so Release
+# builds log too; verbosity is controlled here at runtime).
 # Valid: trace, debug, info, warn, error
 # Files are written to <Steam>/opensteamtool/*.log.
 level = "debug"
@@ -95,14 +96,27 @@ enable_api = true
 #                invisible to friends; -onlinefix games fall back to Spacewar.
 display = "spacewar"
 
+[family_share]
+# Play Family-shared games at the same time as the lender (experimental, off by default).
+# The AppIds listed below are removed from the outgoing play-state report, so the server
+# never sees these games running and does not create the conflicting sharing lease — no
+# occupancy notice and no stop-playing order either.
+# Only the AppIds listed by hand are affected; nothing is picked automatically.
+# An empty list is the same as off. Changes apply on hot reload; a game already running
+# only reflects them on its next report.
+# Trade-off: friends do not see you playing these games, and multiplayer, join links and
+# playtime may not line up.
+# Only works for games the signed-in account can already access — it never conjures a
+# licence for anything else.
+# enabled = true
+# appids = [1234567, 7654321]
+
+[lua]
 # Additional Lua config directories (optional).
 # Files are loaded after the default <Steam>/config/lua folder.
 # The default folder is always loaded last so user files take priority.
 # Example — load a custom directory on another drive:
-#   [lua]
-#   paths = ["D:/my-steam-config/lua"]
-[lua]
-# paths = []
+# paths = ["D:/my-steam-config/lua"]
 
 [inject]
 # Optional library injection into game processes.

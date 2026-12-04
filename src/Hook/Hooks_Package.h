@@ -18,9 +18,8 @@ namespace Hooks_Package {
     // steady stream of natural queries) is unaffected.
     void RequestRequeryOnce();
 
-    // Look up the lender accountid recorded for an AppId; 0 means it was not
-    // borrowed (no record). When reporting play state this value must be written
-    // back into owner so the server recognizes it as a shared session.
-    AccountID_t GetFamilySharedOwner(AppId_t appId);
+    // 当前登录账号本来就有这个游戏的许可（自己买的或家庭共享借来的）。
+    // 取的是假许可注入之前 Steam 算出的原生结果，不受后续篡改和注册表残留影响。
+    bool HadNativeLicense(AppId_t appId);
 
 }

@@ -7,8 +7,9 @@
 # usan los valores predeterminados, así que revise el registro después de editarlo.
 
 [log]
-# Nivel de detalle de todos los registros de módulo (solo compilaciones Debug; en Release
-# el registro se compila como no-op).
+# Nivel de detalle de todos los registros de módulo (el registro se compila en todas las
+# configuraciones, así que Release también registra; la verbosidad se controla aquí en
+# tiempo de ejecución).
 # Valores válidos: trace, debug, info, warn, error
 # Los archivos se escriben en <Steam>/opensteamtool/*.log.
 level = "debug"
@@ -95,15 +96,28 @@ enable_api = true
 #                quedan invisibles para los amigos; los -onlinefix vuelven a Spacewar.
 display = "spacewar"
 
+[family_share]
+# Jugar a préstamos familiares al mismo tiempo que el prestador (experimental, desactivado por defecto).
+# Los AppId indicados abajo se eliminan del informe saliente de estado de juego, así que el
+# servidor nunca ve estos juegos en ejecución y no crea el préstamo en conflicto: ni aviso de
+# ocupación ni orden de detener la partida.
+# Solo afecta a los AppId indicados a mano; no se selecciona nada automáticamente.
+# Una lista vacía equivale a desactivado. Los cambios se aplican en caliente; un juego ya en
+# marcha solo los refleja en su siguiente informe.
+# Contrapartida: tus amigos no ven que estás jugando a estos juegos, y el multijugador, los
+# enlaces de invitación y el tiempo de juego pueden no coincidir.
+# Solo funciona con juegos a los que la cuenta conectada ya tiene acceso: nunca crea la
+# licencia de otro juego.
+# enabled = true
+# appids = [1234567, 7654321]
+
+[lua]
 # Directorios adicionales de configuración Lua (opcional).
 # Los archivos se cargan después de la carpeta predeterminada <Steam>/config/lua.
 # La carpeta predeterminada siempre se carga al final, por lo que los archivos del
 # usuario tienen prioridad.
 # Ejemplo — cargar un directorio personalizado en otra unidad:
-#   [lua]
-#   paths = ["D:/my-steam-config/lua"]
-[lua]
-# paths = []
+# paths = ["D:/my-steam-config/lua"]
 
 [inject]
 # Inyección opcional de bibliotecas en procesos de juego.

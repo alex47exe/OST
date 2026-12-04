@@ -232,13 +232,18 @@ The `config\lua` folder and every directory listed in `[lua] paths` are watched.
 
 ### Family Sharing
 
-Shared games can be played directly. For a game that is also listed in Lua, OpenSteamTool takes it off the sharing path completely:
+Shared games can be played directly. For a game that is also listed in Lua, OpenSteamTool treats it like a fake-licence app and clears the sharing flags, so it takes the normal ownership path instead of the borrowing one.
 
-- the local license check is handled like a fake-licence app and the sharing flags are cleared;
-- when play state is reported, the AppId is replaced with a value that does not exist on the server, so the server neither counts a sharing slot nor sends a stop-playing notice;
-- the trade-off is that purchase state, achievements and playtime are tied to the fake licence, and friends do not see the real activity. With `[presence] display = "spacewar"` these games are reported as Spacewar instead, so friends see what you play, at the cost of playtime being counted on Spacewar.
+Playing such a game **at the same time as the lender** needs the experimental `[family_share]` switch:
 
-Shared games that are **not** in Lua keep Steam's native rules: they occupy the lender's slot and can be reclaimed. Games you genuinely own are unaffected even if they are listed in Lua (detected because the licence appears in more than one package).
+- the AppIds listed there are removed from the outgoing play-state report, so the server never sees the client running them and does not create the conflicting sharing lease;
+- the stop-playing notices and running-app occupancy pushed by the server for those AppIds are dropped as well;
+- the switch is off by default and only applies to AppIds listed by hand — an empty list is the same as off, and changes apply on hot reload;
+- the trade-off is that friends do not see you playing these games, and multiplayer, join links and playtime may not line up. That is the price of playing both copies at once.
+
+Restoring the lender as the reported owner no longer works: Steam authorises sharing sessions from its own licence ledger on the server side and ignores what the client reports, so mismatched books simply end in a disconnect once the countdown finishes.
+
+Shared games that are **not** in Lua keep Steam's native rules: they occupy the lender's slot and can be reclaimed, and the tool does not interfere. Games you genuinely own are unaffected even if they are listed in Lua, and are never added to the filter. The switch only works for games the signed-in account can already access — it never conjures a licence for anything else, and matchmaking, multiplayer certificates and Denuvo keep their own authorisation paths.
 
 ### Denuvo and SteamStub
 
@@ -344,7 +349,7 @@ Localized examples with identical keys and values: [`opensteamtool.example.toml`
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
-| `level` | string | `"debug"` | `trace`, `debug`, `info`, `warn`, `error`. Debug builds only; Release builds compile logging out. Logs go to `<Steam>\opensteamtool\*.log` |
+| `level` | string | `"debug"` | `trace`, `debug`, `info`, `warn`, `error`. Logging is compiled into every configuration, so Release builds log too; verbosity is controlled here at runtime. Logs go to `<Steam>\opensteamtool\*.log` |
 
 ### `[manifest]`
 
@@ -369,6 +374,13 @@ Localized examples with identical keys and values: [`opensteamtool.example.toml`
 | Key | Type | Default | Notes |
 |---|---|---|---|
 | `display` | string | `"spacewar"` | `"spacewar"` or `"none"`; any other value behaves like `"spacewar"` |
+
+### `[family_share]`
+
+| Key | Type | Default | Notes |
+|---|---|---|---|
+| `enabled` | bool | `false` | Experimental "play Family-shared games at the same time as the lender" switch |
+| `appids` | array of ints | `[]` | AppIds to filter; only plain AppIds (`1`–`0xFFFFFF`, `480` excluded) are accepted. An empty list equals off; changes apply on hot reload |
 
 ### `[lua]`
 

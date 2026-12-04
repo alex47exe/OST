@@ -232,13 +232,18 @@ Se vigilan la carpeta `config\lua` y cada directorio de `[lua] paths`. Añadir, 
 
 ### Préstamo familiar
 
-Los juegos compartidos se pueden jugar directamente. Si el juego también está en Lua, OpenSteamTool lo saca por completo de la lógica de préstamo:
+Los juegos compartidos se pueden jugar directamente. Si el juego también está en Lua, OpenSteamTool lo trata como una licencia falsa y borra las marcas de compartición, de modo que sigue la vía normal de propiedad en lugar de la de préstamo.
 
-- la comprobación de licencia local se trata como una licencia falsa y se borran las marcas de compartición;
-- al informar del estado de juego, el AppId se sustituye por un valor que no existe en el servidor, así que el servidor ni cuenta una plaza ni envía el aviso de fin de partida;
-- el precio es que el estado de compra, los logros y el tiempo de juego quedan ligados a la licencia falsa, y tus amigos no ven la actividad real. Con `[presence] display = "spacewar"` estos juegos se informan como Spacewar, de modo que tus amigos ven qué juegas, a cambio de que el tiempo se cuente en Spacewar.
+Para jugar a uno de estos juegos **al mismo tiempo que el prestador** hace falta el interruptor experimental `[family_share]`:
 
-Los juegos compartidos que **no** están en Lua conservan las reglas nativas de Steam: ocupan la plaza del prestador y pueden reclamarse. Los juegos que realmente posees no se ven afectados aunque estén en Lua (se detecta porque la licencia aparece en más de un paquete).
+- los AppId indicados ahí se eliminan del informe saliente de estado de juego, así que el servidor nunca ve que el cliente los está ejecutando y no crea el préstamo en conflicto;
+- también se descartan los avisos de fin de partida y la ocupación de plazas que el servidor envía para esos AppId;
+- el interruptor está desactivado por defecto y solo se aplica a los AppId indicados a mano: una lista vacía equivale a desactivado, y los cambios se aplican en caliente;
+- el precio es que tus amigos no ven que estás jugando a estos juegos, y el multijugador, los enlaces de invitación y el tiempo de juego pueden no coincidir. Es el coste de poder jugar a las dos copias a la vez.
+
+Restaurar al prestador como propietario informado ya no funciona: Steam autoriza las sesiones de préstamo desde su propio registro de licencias en el servidor e ignora lo que declara el cliente, así que un cliente y un servidor que no coinciden acaban en desconexión cuando termina la cuenta atrás.
+
+Los juegos compartidos que **no** están en Lua conservan las reglas nativas de Steam: ocupan la plaza del prestador y pueden reclamarse, y la herramienta no interviene. Los juegos que realmente posees no se ven afectados aunque estén en Lua, y nunca se añaden al filtro. El interruptor solo funciona con juegos a los que la cuenta conectada ya tiene acceso: nunca crea la licencia de otro juego, y el emparejamiento, los certificados de red y Denuvo siguen sus propias vías de autorización.
 
 ### Denuvo y SteamStub
 
@@ -344,7 +349,7 @@ Ejemplos localizados con claves y valores idénticos: [`opensteamtool.example.to
 
 | Clave | Tipo | Predeterminado | Notas |
 |---|---|---|---|
-| `level` | string | `"debug"` | `trace`, `debug`, `info`, `warn`, `error`. Solo compilaciones Debug; Release elimina el registro. Los archivos van a `<Steam>\opensteamtool\*.log` |
+| `level` | string | `"debug"` | `trace`, `debug`, `info`, `warn`, `error`. El registro se compila en todas las configuraciones, así que Release también registra; la verbosidad se controla aquí en tiempo de ejecución. Los archivos van a `<Steam>\opensteamtool\*.log` |
 
 ### `[manifest]`
 
@@ -369,6 +374,13 @@ Ejemplos localizados con claves y valores idénticos: [`opensteamtool.example.to
 | Clave | Tipo | Predeterminado | Notas |
 |---|---|---|---|
 | `display` | string | `"spacewar"` | `"spacewar"` o `"none"`; cualquier otro valor se comporta como `"spacewar"` |
+
+### `[family_share]`
+
+| Clave | Tipo | Predeterminado | Notas |
+|---|---|---|---|
+| `enabled` | bool | `false` | Interruptor experimental «jugar a préstamos familiares a la vez que el prestador» |
+| `appids` | array de enteros | `[]` | AppId que filtrar; solo se aceptan AppId simples (`1`–`0xFFFFFF`, `480` excluido). Una lista vacía equivale a desactivado; los cambios se aplican en caliente |
 
 ### `[lua]`
 

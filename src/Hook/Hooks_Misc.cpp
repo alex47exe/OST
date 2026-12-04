@@ -2,6 +2,7 @@
 #include "HookMacros.h"
 #include "Utils/HookSupport/VehCommon.h"
 #include "dllmain.h"
+#include <atomic>
 
 namespace {
     // ── Resolve-only functions ─────────────────────────────────────
@@ -11,6 +12,11 @@ namespace {
     // On int3 hit, ctx->Rcx is stored to the named output variable.
     CAPTURE_THIS_FUNC(GetAppIDForCurrentPipe, AppId_t,      g_steamEngine,    void*);
     CAPTURE_THIS_FUNC(GetAppDataFromAppInfo,  int64,        g_pCAppInfoCache, void*, AppId_t, const char*, uint8*, int32);
+
+    // 本次启动的游戏 appid，SpawnProcess 命中时记下来。
+    // 启动游戏这件事只发生一次，比之后靠 GetAppIDForCurrentPipe 现查可靠：
+    // 那条路依赖 capture 就绪和管道状态，掉一次就再也拿不到值了。
+    std::atomic<AppId_t> g_launchedAppId{0};
 
     // Assumes one game at a time.  Set by SpawnProcess VEH when -onlinefix
     // is detected; cleared when a non-onlinefix game launches.
@@ -36,6 +42,9 @@ namespace {
         // Log the launch arguments on every hit, to distinguish "hook never fired"
         // from "launch arguments missing".
         LOG_MISC_DEBUG("SpawnProcess hit: appid {} cmd=\"{}\"", appId, cmdLine ? cmdLine : "<null>");
+
+        // Record the AppId launched this time, used as a fallback when the pipe lookup fails later.
+        g_launchedAppId.store(appId, std::memory_order_relaxed);
 
         // Only the launch arguments matter; the appid no longer has to be in the
         // Lua list: genuine owners who add -onlinefix for multiplayer must get the
@@ -120,6 +129,8 @@ namespace Hooks_Misc {
     void Install() {
         RESOLVE_C(CUtlBufferEnsureCapacity);
 
+        g_launchedAppId.store(0, std::memory_order_relaxed);
+
         ARM_CAPTURE_C(GetAppIDForCurrentPipe);
         ARM_CAPTURE_C(GetAppDataFromAppInfo);
 
@@ -133,6 +144,8 @@ namespace Hooks_Misc {
     }
 
     void Uninstall() {
+        // 热重载后要重新记录，避免沿用上一轮启动的 appid。
+        g_launchedAppId.store(0, std::memory_order_relaxed);
         UNHOOK_BEGIN();
         UNINSTALL_HOOK(BuildSpawnEnvBlock);
         UNINSTALL_HOOK(OptedInMask);
@@ -157,7 +170,14 @@ namespace Hooks_Misc {
     
     AppId_t ResolveAppId() {
         if (g_OnlineFixRealAppId) return g_OnlineFixRealAppId;
-        return GetAppIDForCurrentPipeWrap();
+
+        const AppId_t piped = GetAppIDForCurrentPipeWrap();
+        if (piped != 0) return piped;
+
+        // 管道查不到时退回启动时记下的 appid。带壳的 D 加密游戏在验票
+        // 阶段可能还没建立起可用的管道映射，现查会拿到 0，
+        // 调用方据此跳过处理就再也补不上了。
+        return g_launchedAppId.load(std::memory_order_relaxed);
     }
 
     bool IsOnlineFixActive() {

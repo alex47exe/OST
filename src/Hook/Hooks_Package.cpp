@@ -20,22 +20,12 @@ namespace {
     void* g_pCUser = nullptr;
     PackageInfo* g_pInjectedPackageInfo = nullptr;
 
-    // Family Sharing lender accountid, recorded per AppId.
-    // While bFamilyShared is set, Steam fills AppOwnership::SteamId32 with the
-    // lender. Once we clear that flag, this is the only field that still lets us
-    // trace ownership back. It is needed when reporting play state to restore
-    // owner to the real lender, otherwise the server sees an account without a
-    // license running a shared game.
-    std::unordered_map<AppId_t, AccountID_t> g_familySharedOwners;
-    std::mutex g_familySharedOwnersMutex;
-
-    // Whether this AppId has a lender record. Needed when deciding self-purchase:
-    // a shared game's bFamilyShared is cleared on the first pass, so the flag can
-    // no longer identify it later — only this table can.
-    bool HasFamilySharedOwner(AppId_t appId) {
-        std::lock_guard<std::mutex> lock(g_familySharedOwnersMutex);
-        return g_familySharedOwners.find(appId) != g_familySharedOwners.end();
-    }
+    // 首次被问到归属时 Steam 给的原始结果。这个值在假许可注入之前就算好了，
+    // 代表当前登录账号本来就有的许可（自己买的、家庭共享借来的都算）。
+    // 这类游戏本次运行走原生路径，身份不能被票据里的旧值带偏。
+    // 只记第一次的结果：注入生效后 Steam 的判定会变，再记就不是本来面目了。
+    std::unordered_map<AppId_t, bool> g_nativeLicensed;
+    std::mutex g_nativeLicensedMutex;
 
     bool  g_licenseInitialized = false;
     bool  g_licenseRefreshPending = false;
@@ -124,6 +114,13 @@ namespace {
             // Grow only extends capacity, not length; write the length back so the
             // injected AppIds are visible to code that iterates by length.
             pPkg->AppIdVec.m_Size = oldSize + numToAdd;
+
+            // 冷启动时库界面早就按「未拥有」画完了，注入完成不会让它自己重画，
+            // 用户看到的就是还能购买。这里把这批 id 排进界面队列，由主线程
+            // 的 RunFrame 逐个通知，省得靠切离线模式触发整库刷新。
+            for (AppId_t id : appIds) {
+                Hooks_SteamUI::QueueAddition(id);
+            }
         }
 
         g_licenseInitialized = true;
@@ -161,6 +158,20 @@ namespace {
             LOG_PACKAGE_DEBUG("CheckAppOwnership: captured CUser {}", g_pCUser);
         }
 
+        // 记下 Steam 是不是真的认识这个 AppId。不能只看 result：这个 hook 自己
+        // 就返回 true，所以 result 对我们来说恒为真，区分不出真假许可。
+        // 可靠的信号是许可的落地情况：要么落在真实包里，要么 Steam 记得许可是谁给的。
+        // 纯假入库两者都是零，说明 Steam 那边压根没有这条许可。
+        {
+            const bool known = pOwn &&
+                (pOwn->ExistInPackageNums > 0 || pOwn->SteamId32 != 0);
+            std::lock_guard<std::mutex> lock(g_nativeLicensedMutex);
+            const auto [it, inserted] = g_nativeLicensed.emplace(appId, known);
+            if (inserted && known) {
+                LOG_PACKAGE_INFO("NativeLicense: AppId={} known to Steam before injection", appId);
+            }
+        }
+
         TryInitFakeLicenseOnce();
 
         // Bootstrap refresh (once only): in the fallback scenario this call is
@@ -174,66 +185,26 @@ namespace {
             MarkLicenseAsChangedAndProcessUpdates();
         }
 
-        // Record lender ownership. Must happen before the flags are cleared below:
-        // once cleared it can never be identified again.
-        // This table serves two purposes:
-        //   1. Non-lua shared games: restore owner to the lender when reporting,
-        //      so the countdown cannot kick the session offline
-        //   2. Tell whether an AppId is a shared game from the family library
-        //      (lua games must be recorded too; reporting then rewrites it to the
-        //      replacement AppId so it does not consume a lender slot)
-        // Only the borrow flags are trusted: Steam overwrites SteamId32 once they
-        // are cleared, so it is unreliable for decisions. Records are never
-        // rewritten afterwards — a missed record breaks the whole sharing fix, so
-        // a redundant one is preferable.
-        if (pOwn && (pOwn->bFamilyShared || pOwn->bBorrowed) && pOwn->SteamId32 != 0) {
-            bool recorded = false;
-            {
-                std::lock_guard<std::mutex> lock(g_familySharedOwnersMutex);
-                AccountID_t& slot = g_familySharedOwners[appId];
-                if (slot != pOwn->SteamId32) {
-                    slot = pOwn->SteamId32;
-                    recorded = true;
-                }
-            }
-            if (recorded) {
-                LOG_PACKAGE_INFO("FamilySharing: recorded lender {} for AppId={} (familyShared={} borrowed={})",
-                                 pOwn->SteamId32, appId, pOwn->bFamilyShared, pOwn->bBorrowed);
-            }
+        // 归属判定要用的源字段，只在判定不成立时打一条：
+        // 这个函数每次刷新会被调几千次，无条件打会把日志淹掉。
+        if (pOwn && !(pOwn->bOwnsLicense || pOwn->bLicensePermanent)) {
+            LOG_PACKAGE_DEBUG("Ownership fields: AppId={} result={} existInPkg={} steamId32={} "
+                              "familyShared={} borrowed={} ownsLicense={} licensePermanent={}",
+                              appId, result, pOwn->ExistInPackageNums, pOwn->SteamId32,
+                              pOwn->bFamilyShared, pOwn->bBorrowed,
+                              pOwn->bOwnsLicense, pOwn->bLicensePermanent);
         }
 
         // The second argument is true: AppIds already marked as genuinely owned
         // are skipped without re-evaluating.
         if (pOwn && LuaConfig::HasDepot(appId, true)) {
-            // A genuinely owned game is usually listed in lua to add DLC; the main
-            // game itself must not be routed through the fake license: that would
-            // override Steam's license decision and tie purchase state,
-            // achievements and playtime to the fake license.
-            //
-            // All three conditions must hold:
-            //   1. result: Steam accepts this license (it also accepts fake ones,
-            //      so this alone is not enough)
-            //   2. ExistInPackageNums > 1: covered by both the real package and the
-            //      fake license package
-            //   3. no lender record: a shared game also reaches 2 because of the
-            //      injected fake package, and its bFamilyShared was cleared by us
-            //      on the first pass, so the flag alone cannot identify it.
-            //      The g_familySharedOwners record is written before the flags are
-            //      cleared, so it is never missed.
-            const bool borrowed = pOwn->bFamilyShared || pOwn->bBorrowed;
-            const bool knownShared = HasFamilySharedOwner(appId);
-            if (result && pOwn->ExistInPackageNums > 1 && !borrowed && !knownShared) {
-                LuaConfig::MarkOwned(appId);
-                pOwn->ReleaseState = EAppReleaseState::Released;
-                LOG_PACKAGE_INFO("FakeLicense: AppId={} owned by self, treating as genuine", appId);
-                return result;
-            }
-
-            // Everything else goes through the fake license: games that are also in
-            // the family library therefore do not consume a lender slot.
-            // Borrow-related flags must be cleared as well, otherwise Steam keeps
-            // tracking this AppId under the shared license, and slot usage and
-            // expiry reclamation still happen.
+            // 统一走假入库分支。这里必须把 PackageId 指到注入包并把借用标记清干净，
+            // 不只是为了入库显示：Steam 看到「通过自己的包拿到许可」才会按正常流程
+            // 走登录校验，游戏启动时也才会去问 GetSteamID。少了这一步，D 加密
+            // 的游戏会在问身份之前就失败，伪装接不上。
+            // 家庭库里也有的游戏因此不会占用出借方名额。借用相关的标记
+            // 必须一并抹掉，否则 Steam 后续仍会按共享许可追踪这条 AppId，
+            // 占用和到期收回照旧发生。
             pOwn->PackageId          = kInjectedPackageId;
             pOwn->ReleaseState       = EAppReleaseState::Released;
             pOwn->bOwnsLicense       = true;
@@ -249,6 +220,19 @@ namespace {
         }
 
         return result;
+    }
+
+    // ── DepotLicenseGate ────────────────────────────────────────
+    // Steam 判断某个用户对某个 depot 有没有许可。lua 里配过的 depot 直接放行，
+    // 这样不需要 Steam 先把 depot 列表算出来，装包时也就不会有零 depot 的问题。
+    // 地址由 steam-monitor 按当前 steamclient 的 sha 生成，跟着 pattern 一起下发。
+    HOOK_FUNC(DepotLicenseGate, bool, void* pUser, AppId_t depotId, AppId_t appId) {
+        if (depotId != 0 && LuaConfig::HasDepot(depotId, false)) {
+            LOG_PACKAGE_DEBUG("DepotLicenseGate: granted depot {} for app {}",
+                              depotId, appId);
+            return true;
+        }
+        return oDepotLicenseGate(pUser, depotId, appId);
     }
 
     HOOK_FUNC(CheckAppOwnership, bool, void* pObj, AppId_t appId, AppOwnership* pOwn) {
@@ -281,12 +265,21 @@ namespace Hooks_Package {
 
         HOOK_BEGIN();
         INSTALL_HOOK_C(CheckAppOwnership);
+        INSTALL_HOOK_C(DepotLicenseGate);
         HOOK_END();
     }
 
     void Uninstall() {
+        // 热重载后 hook 会重装，上一轮记下的原生许可要丢掉：
+        // 新的一轮里注入可能已经完成，Steam 的判定结果和启动时不是一回事，
+        // 留着旧值会让判定失真。
+        {
+            std::lock_guard<std::mutex> lock(g_nativeLicensedMutex);
+            g_nativeLicensed.clear();
+        }
         UNHOOK_BEGIN();
         UNINSTALL_HOOK_C(CheckAppOwnership);
+        UNINSTALL_HOOK_C(DepotLicenseGate);
         UNHOOK_END();
     }
 
@@ -294,10 +287,10 @@ namespace Hooks_Package {
         g_forceRequeryOnce.store(true);
     }
 
-    AccountID_t GetFamilySharedOwner(AppId_t appId) {
-        std::lock_guard<std::mutex> lock(g_familySharedOwnersMutex);
-        auto it = g_familySharedOwners.find(appId);
-        return it == g_familySharedOwners.end() ? 0 : it->second;
+    bool HadNativeLicense(AppId_t appId) {
+        std::lock_guard<std::mutex> lock(g_nativeLicensedMutex);
+        const auto it = g_nativeLicensed.find(appId);
+        return it != g_nativeLicensed.end() && it->second;
     }
 
     void NotifyLicenseChanged() {
@@ -363,6 +356,12 @@ namespace Hooks_Package {
             return;
         }
         LOG_PACKAGE_INFO("NotifyLicenseChanged: {} added, {} removed", addedIds.size(), removedCount);
+
+        // 新入库的 app 交给界面线程补进库。只改包的 AppIdVec 不够，Steam
+        // 不会自己重新扫一遍列表，得在界面线程上主动通知一次。
+        for (AppId_t id : addedIds) {
+            Hooks_SteamUI::QueueAddition(id);
+        }
 
         // Queue UI removals for the main-thread RunFrame hook to drain.
         // Never touch MarkAppChange from this (FileWatcher) thread.
