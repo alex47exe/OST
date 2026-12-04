@@ -256,7 +256,7 @@ Denuvo 保护的游戏需要显式票据数据，保存在平台凭据存储中�
 - 显式票据（配置或缓存的）优先级最高，否则回退到伪造的 ConfigStore 票据；
 - 伪造需要一张真实票据作基底，取票顺序为：内存中的 AppId 7 → 内存中的 AppId 228980（Steamworks 公共运行库）→ `<Steam>\userdata\<账号>\config\localconfig.vdf` 的 `apptickets` 段 → 注册表 `HKCU\Software\Valve\Steam\Apps\<AppId>\AppTicket`。票据必须与当前登录账号一致，否则 Steam 报错误 54；
 - SteamID 优先取自缓存的凭据值，缺失时从显式 AppTicket 解析。Windows 后端使用 `HKCU\Software\Valve\Steam\Apps\<AppId>`；Linux 后端尚未实现；
-- 当前登录账号拥有该游戏时，OpenSteamTool 会在 Denuvo 握手结束时把真实 SteamID 写入凭据存储，之后换号也能凭已缓存的身份启动。
+- 当 Lua 配置里的 AppId 的 Denuvo 授权窗口结束时，把这次会话实际用到的整套凭据——所有权票、加密票和 SteamID——一并写入凭据存储，之后换号也能从一致的整套票据启动。票据从 Steam 现取，不复用凭据存储里的旧值；所有权票长度不足以读出身份时不写入。
 
 Denuvo 识别依次尝试：入口点特征、段内 `DENUVO` 字样，最后回退到结构特征（存在足够大的可写可执行段，且满足「熵值够高」或「带 legacy 保护壳段名（`.arch`、`.srdata`、`.xpdata`、`.xtls`）」其一）。若 `pipe.log` 对确定受保护的游戏报 `no Denuvo match`，用 `forcedenuvo(appid)` 强制指定。
 
@@ -428,7 +428,7 @@ OpenSteamTool 不再内置字节特征签名。每次启动时它会计算 `stea
 
 只有所有镜像都返回 **HTTP 404** 时才判定上游尚未发布。此时若无缓存，会弹一次性提示，显示不匹配的 DLL 名称、其 SHA-256、预期缓存路径与上游 URL。只停用与该 DLL 相关的 hook，其余功能继续工作。
 
-你也可以手动把描述文件按 `<sha256>.toml` 放进缓存目录。缓存未命中时会在工作线程上发起若干次简短的出站 HTTPS 请求（按镜像顺序逐个尝试直到成功，每个约 10 KB），因此绝不会阻塞 Steam 加载器。
+你也可以手动把描述文件按 `<sha256>.toml` 放进缓存目录。缓存未命中时会在工作线程上发起若干次简短的出站 HTTPS 请求（按镜像顺序逐个尝试直到成功，每个约 10 KB），因此绝不会阻塞 Steam 加载器。单次请求封顶 5 秒；WinHTTP 失败或卡住时，会用系统自带的 `curl` 对同一地址再补一次，然后才换下一个镜像——部分机器上 WinHTTP 光建立连接就要好几秒。
 
 ### 使用不同的镜像
 

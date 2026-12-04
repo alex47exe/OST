@@ -256,7 +256,7 @@ Los títulos con Denuvo necesitan datos de ticket explícitos, guardados en el a
 - los tickets explícitos (configurados o en caché) tienen prioridad; si no, OpenSteamTool recurre a un ticket falsificado del ConfigStore;
 - falsificar requiere un ticket real como base. El orden de búsqueda es: AppId 7 en memoria → AppId 228980 (redistribuible común de Steamworks) en memoria → la sección `apptickets` de `<Steam>\userdata\<cuenta>\config\localconfig.vdf` → la clave de registro `HKCU\Software\Valve\Steam\Apps\<AppId>\AppTicket`. Los tickets deben coincidir con la cuenta conectada, o Steam devuelve el error 54;
 - el SteamID proviene del valor en caché o, si falta, de un AppTicket explícito. El backend de Windows usa `HKCU\Software\Valve\Steam\Apps\<AppId>`; el de Linux no está implementado;
-- cuando la cuenta conectada posee el juego, OpenSteamTool escribe el SteamID real en el almacén de credenciales al final del handshake de Denuvo, de modo que otra cuenta puede iniciar el juego con esa identidad en caché.
+- cuando termina una ventana de autorización de Denuvo para un AppId del Lua, se guarda en el almacén de credenciales el conjunto completo usado en esa sesión —ticket de propiedad, ticket cifrado y SteamID—, de modo que un cambio de cuenta parte de un conjunto coherente. Los tickets se toman en vivo de Steam en vez de reutilizar restos del almacén, y no se escribe nada si el ticket de propiedad es demasiado corto para leer la identidad.
 
 La detección de Denuvo prueba la firma del punto de entrada, luego la cadena `DENUVO` en la sección y, por último, una comprobación estructural (una sección grande de escritura+ejecución con entropía alta o con un nombre de sección de protector heredado como `.arch`, `.srdata`, `.xpdata`, `.xtls`). Si `pipe.log` dice `no Denuvo match` para un juego que claramente está protegido, fuerza el modo con `forcedenuvo(appid)`.
 
@@ -428,7 +428,7 @@ Sea cual sea la fuente, cada entrada de pattern se comprueba contra la DLL carga
 
 Solo cuando todos los espejos devuelven **HTTP 404** se considera que el descriptor no está publicado. Sin caché, aparece un aviso único con el nombre de la DLL no emparejada, su SHA-256, la ruta de caché esperada y la URL de origen. Solo se desactivan los hooks ligados a esa DLL; el resto de OpenSteamTool sigue funcionando.
 
-También puedes colocar el descriptor manualmente en la caché como `<sha256>.toml`. Cuando la caché falla se hacen unas pocas solicitudes HTTPS salientes breves (una por espejo hasta que una responde, unos 10 KB cada una) en un hilo de trabajo, así que el cargador de Steam nunca se bloquea.
+También puedes colocar el descriptor manualmente en la caché como `<sha256>.toml`. Cuando la caché falla se hacen unas pocas solicitudes HTTPS salientes breves (una por espejo hasta que una responde, unos 10 KB cada una) en un hilo de trabajo, así que el cargador de Steam nunca se bloquea. Cada solicitud está limitada a 5 segundos y, cuando WinHTTP falla o se atasca, se reintenta la misma URL con el `curl` del sistema antes de pasar al siguiente espejo, porque en algunas máquinas solo el establecimiento de la conexión de WinHTTP tarda varios segundos.
 
 ### Uso de un espejo diferente
 

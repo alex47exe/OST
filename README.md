@@ -256,7 +256,7 @@ Denuvo-protected titles need explicit ticket data, stored in the platform creden
 - explicit tickets (configured or cached) take priority; otherwise OpenSteamTool falls back to a forged ConfigStore ticket;
 - forging needs one genuine ticket as a base. The lookup order is: AppId 7 in memory → AppId 228980 (Steamworks common redistributable) in memory → the `apptickets` section of `<Steam>\userdata\<account>\config\localconfig.vdf` → the registry key `HKCU\Software\Valve\Steam\Apps\<AppId>\AppTicket`. Tickets must match the signed-in account, otherwise Steam reports error 54;
 - the SteamID comes from the cached credential value, or from an explicit AppTicket when absent. The Windows backend uses `HKCU\Software\Valve\Steam\Apps\<AppId>`; a Linux backend is not implemented;
-- when the signed-in account owns the game, OpenSteamTool writes the real SteamID to the credential store at the end of the Denuvo handshake, so a later account can start the game with the cached identity.
+- when a Denuvo authorization window ends for an AppId listed in the Lua config, the whole set used in that session — ownership ticket, encrypted ticket and SteamID — is persisted into the credential store, so a later account switch starts from a consistent set. The tickets are taken live from Steam instead of credential-store leftovers, and nothing is written when the ownership ticket is too short to read the identity.
 
 Denuvo detection tries the entry-point signature, then a `DENUVO` string in the section, then a structural check (a large writable+executable section with either high entropy or a legacy protector section name such as `.arch`, `.srdata`, `.xpdata`, `.xtls`). If `pipe.log` says `no Denuvo match` for a game that is definitely protected, force it with `forcedenuvo(appid)`.
 
@@ -428,7 +428,7 @@ Whatever the source, every pattern entry is checked against the loaded DLL befor
 
 Only when every mirror returns **HTTP 404** is the descriptor considered unpublished. Without a cache, a one-shot popup then shows the unmatched DLL name, its SHA-256, the expected cache path and the upstream URL. Only the hooks tied to that DLL are disabled; the rest of OpenSteamTool keeps working.
 
-You can also place a descriptor manually in the cache directory as `<sha256>.toml`. On a cache miss a few short outbound HTTPS requests are made (one per mirror until one succeeds, about 10 KB each) on a worker thread, so Steam's loader is never blocked.
+You can also place a descriptor manually in the cache directory as `<sha256>.toml`. On a cache miss a few short outbound HTTPS requests are made (one per mirror until one succeeds, about 10 KB each) on a worker thread, so Steam's loader is never blocked. Each request is capped at 5 seconds, and when WinHTTP fails or stalls the same URL is retried through the system `curl` before the next mirror is tried, because WinHTTP connection setup alone can take several seconds on some machines.
 
 ### Using a different mirror
 
