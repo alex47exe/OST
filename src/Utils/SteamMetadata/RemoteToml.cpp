@@ -3,6 +3,7 @@
 #include "Utils/Config/Config.h"
 #include "Utils/Logging/Log.h"
 #include "Utils/SteamMetadata/SteamDiagnostics.h"
+#include "Utils/SteamMetadata/MetadataSources.h"
 #include "Utils/ProjectInfo.h"
 
 #include <algorithm>
@@ -28,13 +29,6 @@ namespace {
     static bool HasPlaceholder(std::string_view text, std::string_view placeholder)
     {
         return text.find(placeholder) != std::string_view::npos;
-    }
-
-    static bool IsValidTemplate(std::string_view urlTemplate)
-    {
-        return HasPlaceholder(urlTemplate, "{channel}") &&
-               HasPlaceholder(urlTemplate, "{component}") &&
-               HasPlaceholder(urlTemplate, "{sha256}");
     }
 
     static void ReplaceAll(std::string& text,
@@ -212,34 +206,20 @@ namespace {
         return true;
     }
 
-    static std::vector<std::string> BuildUrlTemplates()
+    static std::vector<std::string> BuildUrlTemplates(const std::string& channel)
     {
-        const std::string remoteUrlTemplate = Config::GetRemoteUrlTemplate();
-        if (!remoteUrlTemplate.empty()) {
-            if (!IsValidTemplate(remoteUrlTemplate)) {
-                LOG_WARN("RemoteToml: remote.url_template must contain "
-                         "{channel}, {component}, and {sha256}; remote fetch disabled");
-                return {};
-            }
+        using MetadataSources::Resolve;
+        const auto resolved = Resolve(Config::GetRemoteOrder(), Config::GetRemoteSources(channel),
+                                      Config::GetRemoteUrlTemplate());
+        for (const auto& warning : resolved.warnings) LOG_WARN("RemoteToml: {}", warning);
 
-            return { remoteUrlTemplate };
-        }
+        // One line per component/launch: a mis-ordered or ignored source list
+        // becomes visible without turning on trace logs.
+        std::string chain;
+        for (const auto& url : resolved.templates) chain += (chain.empty() ? "" : " -> ") + url;
+        LOG_DEBUG("RemoteToml: source chain: {}", chain);
 
-        // Built-in order: this repository's metadata branches first (gh-proxy or raw
-        // depending on [remote] order), then the jsDelivr mirror, the maintained fork,
-        // and the original tracker as the last resort.
-        std::vector<std::string> urls;
-        if (Config::GetRemoteOrder() == "github-first") {
-            urls.push_back(ProjectInfo::kLocalRawTemplate);
-            urls.push_back(ProjectInfo::kLocalGhProxyTemplate);
-        } else {
-            urls.push_back(ProjectInfo::kLocalGhProxyTemplate);
-            urls.push_back(ProjectInfo::kLocalRawTemplate);
-        }
-        urls.push_back(ProjectInfo::kLocalJsdelivrTemplate);
-        urls.push_back(ProjectInfo::kForkRawTemplate);
-        urls.push_back(ProjectInfo::kUpstreamRawTemplate);
-        return urls;
+        return resolved.templates;
     }
 
     static std::filesystem::path CacheDirFor(const Request& request)
@@ -323,7 +303,7 @@ Result Fetch(const Request& request)
     // Try every mirror before declaring failure: CDN sync is delayed, so when the first mirror 404s the next may already have the file.
     // On a transport failure (non-404) each mirror is hit once more: cross-border links jitter often, and one retry absorbs the jitter;
     // 404 is not retried (refetching finds nothing either). Capped at one retry, so we do not burn time on the startup path.
-    const std::vector<std::string> urlTemplates = BuildUrlTemplates();
+    const std::vector<std::string> urlTemplates = BuildUrlTemplates(request.channel);
     OSTPlatform::Http::Result http;
     std::string lastUrl;
     size_t notFoundCount = 0;

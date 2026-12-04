@@ -132,13 +132,36 @@ enabled = false
 # library = "cloud_redirect.dll"
 
 [remote]
-# 可选的元数据镜像。留空时使用内置链：本仓库的 `pattern` 与 `ipc` 分支
+# 可选的元数据来源。留空时使用内置链：本仓库的 `pattern` 与 `ipc` 分支
 # （gh-proxy / GitHub raw）、jsDelivr 镜像、维护中的 fork、最后是原始
 # steam-monitor 跟踪器。
-# 自定义镜像会替换内置远程源，且必须包含全部三个占位符：
-# {channel}、{component}、{sha256}。
 #
-# 内置镜像顺序（默认：gh-proxy-first）。
+# sources 是一个有序列表，会替换上面这条链。每项可以是内置名，也可以是
+# 包含全部三个占位符 {channel}、{component}、{sha256} 的完整 URL 模板。
+# 未知项会被忽略并告警，重复项会合并，先响应的来源优先。
+#   "gh-proxy"    → 本仓库，经 gh-proxy.com
+#   "github-raw"  → 本仓库，GitHub raw 直连
+#   "jsdelivr"    → 本仓库的 jsDelivr 镜像
+#   "fork"        → matheeshapathirana/OpenSteamTool
+#   "upstream"    → huanyuejue/steam-monitor（原始采集仓库）
+#
+# 任何 owner/repo 都可以发布元数据，每个仓库可单独选择传输方式。
+# 传输方式：gh-raw、gh-proxy、jsdelivr（默认 ["gh-proxy", "gh-raw"]）。
+# branch 默认 {channel}，path 默认 {component}/{sha256}.toml。
+# sources = [
+#   { repo = "alex47exe/OST",                    via = ["gh-proxy", "gh-raw"] },
+#   { repo = "matheeshapathirana/OpenSteamTool", via = ["gh-raw"] },
+#   { repo = "someuser/mirror",                  via = ["jsdelivr"] },
+#   "https://mirror.example/{channel}/{component}/{sha256}.toml",
+# ]
+#
+# 按通道覆盖（可选）：
+# [remote.pattern]
+# sources = [{ repo = "alex47exe/OST", via = ["gh-raw", "jsdelivr"] }]
+# [remote.ipc]
+# sources = [{ repo = "someuser/ipc-only", branch = "main", path = "{channel}/{component}/{sha256}.toml", via = ["gh-raw"] }]
+#
+# 内置链顺序（默认：gh-proxy-first）。设置 sources 时忽略。
 #   "gh-proxy-first" → 先试 gh-proxy，再回退 GitHub raw
 #   "github-first"   → 先试 GitHub raw，再回退 gh-proxy
 #   "jsdelivr-first" → 旧名，等同 gh-proxy-first
@@ -148,5 +171,5 @@ enabled = false
 # （基于缓存的旧版本 + 内置基线，并针对 DLL 校验结果）。
 # auto_derive = true
 #
+# 旧的单镜像写法，仅在 sources 未设置时使用：
 # url_template = "https://your.server/{channel}/{component}/{sha256}.toml"
-# url_template = "https://fast.jsdelivr.net/gh/huanyuejue/steam-monitor@main/{channel}/{component}/{sha256}.toml"

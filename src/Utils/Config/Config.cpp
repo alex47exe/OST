@@ -1,6 +1,7 @@
 #include "Config.h"
 #include "Utils/Logging/Log.h"
 #include "Utils/SteamMetadata/ManifestClient.h"
+#include "Utils/SteamMetadata/MetadataSources.h"
 
 #include <toml++/toml.hpp>
 
@@ -22,6 +23,9 @@ namespace {
         std::vector<std::string> luaPaths;
         std::string remoteUrlTemplate;
         std::string remoteOrder = "gh-proxy-first";
+        std::vector<MetadataSources::Source> remoteSources;
+        std::vector<MetadataSources::Source> remotePatternSources;
+        std::vector<MetadataSources::Source> remoteIpcSources;
         bool remoteAutoDerive = true;
         bool statsEnableApi = true;
         std::string statsApiUrl = "https://stats.luastools.xyz/{appid}";
@@ -33,6 +37,58 @@ namespace {
 
     std::mutex g_mutex;
     bool g_loadedOnce = false;
+
+    // [remote] sources entries are strings (built-in name or URL template) or
+    // tables ({ repo = "owner/name", via = [...] }). Both forms land in the same
+    // ordered list; validation happens when the chain is resolved.
+    static void AppendRemoteSources(const toml::array& entries,
+                                    std::vector<MetadataSources::Source>& out) {
+        for (auto&& node : entries) {
+            if (auto text = node.value<std::string>()) {
+                if (text->empty()) continue;
+                if (MetadataSources::HasPlaceholders(*text)) {
+                    out.push_back(MetadataSources::MakeTemplate(*text));
+                } else {
+                    MetadataSources::Source source;
+                    source.kind = MetadataSources::Source::Kind::Name;
+                    source.value = *text;
+                    out.push_back(std::move(source));
+                }
+                continue;
+            }
+
+            auto table = node.as_table();
+            if (!table) {
+                LOG_WARN("remote.sources entries must be a string or a table");
+                continue;
+            }
+
+            if (auto tpl = (*table)["template"].value<std::string>()) {
+                out.push_back(MetadataSources::MakeTemplate(*tpl));
+                continue;
+            }
+            auto repo = (*table)["repo"].value<std::string>();
+            if (!repo) {
+                LOG_WARN("remote.sources table needs 'repo' or 'template'");
+                continue;
+            }
+
+            MetadataSources::Source source = MetadataSources::MakeRepo(*repo);
+            if (auto branch = (*table)["branch"].value<std::string>()) source.branch = *branch;
+            if (auto path = (*table)["path"].value<std::string>()) source.path = *path;
+            if (auto via = (*table)["via"].as_array()) {
+                source.via.clear();
+                for (auto&& entry : *via) {
+                    if (auto name = entry.value<std::string>()) {
+                        if (!name->empty()) source.via.push_back(*name);
+                    } else {
+                        LOG_WARN("remote.sources 'via' entries must be strings");
+                    }
+                }
+            }
+            out.push_back(std::move(source));
+        }
+    }
 
     // Normalize order to lowercase before comparing, so a case typo cannot silently change the failover order
     static std::string NormalizeRemoteOrder(std::string s) {
@@ -72,6 +128,9 @@ namespace {
         luaPaths               = snapshot.luaPaths;
         remoteUrlTemplate      = snapshot.remoteUrlTemplate;
         remoteOrder            = snapshot.remoteOrder;
+        remoteSources          = snapshot.remoteSources;
+        remotePatternSources   = snapshot.remotePatternSources;
+        remoteIpcSources       = snapshot.remoteIpcSources;
         remoteAutoDerive       = snapshot.remoteAutoDerive;
         statsEnableApi         = snapshot.statsEnableApi;
         statsApiUrl            = snapshot.statsApiUrl;
@@ -180,6 +239,23 @@ namespace {
             if (auto remote = tbl["remote"].as_table()) {
                 if (auto val = (*remote)["url_template"].value<std::string>()) {
                     snapshot.remoteUrlTemplate = *val;
+                }
+                if (auto arr = (*remote)["sources"].as_array()) {
+                    snapshot.remoteSources.clear();
+                    AppendRemoteSources(*arr, snapshot.remoteSources);
+                }
+                // Per-channel overrides: [remote.pattern] / [remote.ipc].
+                if (auto channel = (*remote)["pattern"].as_table()) {
+                    if (auto arr = (*channel)["sources"].as_array()) {
+                        snapshot.remotePatternSources.clear();
+                        AppendRemoteSources(*arr, snapshot.remotePatternSources);
+                    }
+                }
+                if (auto channel = (*remote)["ipc"].as_table()) {
+                    if (auto arr = (*channel)["sources"].as_array()) {
+                        snapshot.remoteIpcSources.clear();
+                        AppendRemoteSources(*arr, snapshot.remoteIpcSources);
+                    }
                 }
                 if (auto val = (*remote)["auto_derive"].value<bool>()) {
                     snapshot.remoteAutoDerive = *val;
@@ -320,6 +396,13 @@ namespace {
     std::string GetRemoteUrlTemplate() {
         std::lock_guard lock(g_mutex);
         return remoteUrlTemplate;
+    }
+
+    std::vector<MetadataSources::Source> GetRemoteSources(std::string_view channel) {
+        std::lock_guard lock(g_mutex);
+        if (channel == "pattern" && !remotePatternSources.empty()) return remotePatternSources;
+        if (channel == "ipc" && !remoteIpcSources.empty()) return remoteIpcSources;
+        return remoteSources;
     }
 
     bool GetRemoteAutoDerive() {

@@ -49,29 +49,19 @@ jobs:
       # published pattern/ipc files inside the product folders (as
       # opensteamtool\<channel>\<component>\<sha256>.toml, the cache layout), so a
       # fresh install or a cleared cache still starts from real baselines instead
-      # of the built-in list alone. Full history is fetched because the file
-      # order comes from the commit that added each TOML.
-      - name: Check out the pattern metadata branch
-        uses: actions/checkout@v4
-        with:
-          ref: pattern
-          path: metadata/pattern
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Check out the ipc metadata branch
-        uses: actions/checkout@v4
-        with:
-          ref: ipc
-          path: metadata/ipc
-          fetch-depth: 0
-          persist-credentials: false
-
+      # of the built-in list alone.
+      #
+      # Sources are given as owner/repo@ref[:subdir] in priority order: this
+      # repository, the maintained fork, then the original tracker (whose channel
+      # lives in a subdirectory). A source that cannot be fetched only narrows the
+      # bundle, it does not fail the release.
       - name: Bundle metadata baselines into the product folders
         shell: pwsh
         run: |
-          ./tools/bundle_baselines.ps1 -PatternRepo metadata/pattern -IpcRepo metadata/ipc -Out build/Release
-          ./tools/bundle_baselines.ps1 -PatternRepo metadata/pattern -IpcRepo metadata/ipc -Out build/Debug
+          $pattern = 'alex47exe/OST@pattern,matheeshapathirana/OpenSteamTool@pattern,huanyuejue/steam-monitor@main:pattern'
+          $ipc = 'alex47exe/OST@ipc,matheeshapathirana/OpenSteamTool@ipc,huanyuejue/steam-monitor@main:ipc'
+          ./tools/bundle_baselines.ps1 -PatternSources $pattern -IpcSources $ipc -Out build/Release
+          ./tools/bundle_baselines.ps1 -PatternSources $pattern -IpcSources $ipc -Out build/Debug
 
       - uses: actions/upload-artifact@v4
         with:

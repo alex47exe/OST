@@ -10,6 +10,13 @@ namespace ProjectInfo {
     inline constexpr const char* kRepoUrl   = "https://github.com/alex47exe/OST";
     inline constexpr const char* kIssuesUrl = "https://github.com/alex47exe/OST/issues";
 
+    // owner/name of the repositories that publish metadata. Source specs in
+    // [remote] sources are expressed against these, so a fork only needs to
+    // change them here.
+    inline constexpr const char* kRepo         = "alex47exe/OST";
+    inline constexpr const char* kForkRepo     = "matheeshapathirana/OpenSteamTool";
+    inline constexpr const char* kUpstreamRepo = "huanyuejue/steam-monitor";
+
     // Pattern / IPC TOMLs are published to the `pattern` and `ipc` branches of
     // this repository, laid out as {component}/{sha256}.toml (the same layout
     // steam-monitor uses). Placeholders: {channel} {component} {sha256}.

@@ -407,8 +407,11 @@ Ejemplos localizados con claves y valores idénticos: [`opensteamtool.example.to
 
 | Clave | Tipo | Predeterminado | Notas |
 |---|---|---|---|
-| `url_template` | string | sin definir | Espejo de metadatos personalizado; debe contener `{channel}`, `{component}` y `{sha256}` |
-| `order` | string | `"gh-proxy-first"` | `gh-proxy-first`, `github-first`, o el alias heredado `jsdelivr-first` (= `gh-proxy-first`) |
+| `sources` | array | `[]` | Fuentes de metadatos ordenadas; reemplazan la cadena integrada. Cada entrada es un nombre integrado (`gh-proxy`, `github-raw`, `jsdelivr`, `fork`, `upstream`), una plantilla de URL con `{channel}`, `{component}` y `{sha256}`, o una tabla de repositorio: `{ repo = "owner/name", via = ["gh-proxy", "gh-raw", "jsdelivr"], branch = "{channel}", path = "{component}/{sha256}.toml" }`. `via` por defecto es `["gh-proxy", "gh-raw"]`; los transportes o nombres desconocidos se ignoran con un aviso |
+| `pattern.sources` | array | `[]` | `[remote.pattern]` — fuentes solo para el canal `pattern`; sustituyen a `sources` en ese canal |
+| `ipc.sources` | array | `[]` | `[remote.ipc]` — fuentes solo para el canal `ipc`; sustituyen a `sources` en ese canal |
+| `url_template` | string | sin definir | Espejo único heredado; debe contener `{channel}`, `{component}` y `{sha256}`. Solo se usa cuando no aplica ningún `sources`; si le faltan los marcadores se usa la cadena integrada en lugar de desactivar la descarga |
+| `order` | string | `"gh-proxy-first"` | Solo afecta a la cadena **integrada**: `gh-proxy-first`, `github-first`, o el alias heredado `jsdelivr-first` (= `gh-proxy-first`). Se ignora si `sources` está definido |
 | `auto_derive` | bool | `true` | Deriva localmente los metadatos de pattern/IPC que falten a partir de compilaciones anteriores en caché y una base integrada; cada valor derivado se valida contra la DLL cargada |
 
 ## Compatibilidad con versiones de Steam
@@ -424,7 +427,7 @@ Orden de búsqueda (primer inicio tras una actualización de Steam, con la cach�
 5. **Rastreador original** — `huanyuejue/steam-monitor` (`main/{channel}/{component}/{sha256}.toml`).
 6. **Derivación local** — cuando ninguna fuente tiene la compilación, los metadatos de pattern e IPC se derivan de compilaciones anteriores en caché más una base integrada, se validan contra la DLL cargada y se escriben en la caché. Los archivos derivados se vuelven a comprobar contra los espejos en cada inicio, de modo que una copia publicada los reemplaza. Se desactiva con `[remote] auto_derive = false`.
 
-Los paquetes de release incluyen las ocho compilaciones publicadas más recientes de cada componente dentro de `opensteamtool\pattern\steamclient`, `opensteamtool\pattern\steamui` y `opensteamtool\ipc\steamclient` —el propio formato de la caché—, fechadas con el momento de publicación de cada compilación para que el cargador trate la más nueva como «la compilación anterior». Copiar esa carpeta en la raíz de datos hace que incluso una instalación nueva, o una cuya caché solo tiene la compilación actual, derive desde compilaciones reales recientes en vez de la lista integrada. Las entradas ya presentes en la caché nunca se sobrescriben, y los archivos incluidos van caducando solos a medida que se cachean compilaciones nuevas.
+Los paquetes de release incluyen las ocho compilaciones publicadas más recientes de cada componente dentro de `opensteamtool\pattern\steamclient`, `opensteamtool\pattern\steamui` y `opensteamtool\ipc\steamclient` —el propio formato de la caché—, fechadas con el momento de publicación de cada compilación para que el cargador trate la más nueva como «la compilación anterior». El empaquetador combina este repositorio, el fork mantenido y el rastreador original en ese orden antes de tomar las ocho más recientes, así que también cubre compilaciones que solo tiene uno de los linajes. Copiar esa carpeta en la raíz de datos hace que incluso una instalación nueva, o una cuya caché solo tiene la compilación actual, derive desde compilaciones reales recientes en vez de la lista integrada. Las entradas ya presentes en la caché nunca se sobrescriben, y los archivos incluidos van caducando solos a medida que se cachean compilaciones nuevas.
 
 Todo lo que hay más abajo en la cadena funciona igual: se analizan hasta ocho compilaciones en caché por componente, las firmas se arrastran desde todas ellas, la más nueva aporta los deltas de RVA esperados y un nombre que no existe en ninguna base se informa en lugar de adivinarse.
 
@@ -436,14 +439,31 @@ También puedes colocar el descriptor manualmente en la caché como `<sha256>.to
 
 ### Uso de un espejo diferente
 
-Un `[remote] url_template` personalizado reemplaza los espejos integrados y debe incluir `{channel}`, `{component}` y `{sha256}`. Los canales usados actualmente son `pattern` e `ipc`.
+`[remote] sources` es una lista ordenada que reemplaza la cadena integrada. Cada entrada es un nombre integrado, una plantilla de URL con `{channel}`, `{component}` y `{sha256}`, o una tabla de repositorio que se expande a una URL por transporte. Gana la primera fuente que responde; un 404 pasa a la siguiente.
 
 ```toml
 [remote]
-# "gh-proxy-first" (predeterminado), "github-first", o el heredado "jsdelivr-first".
-# order = "gh-proxy-first"
-url_template = "https://your.server/{channel}/{component}/{sha256}.toml"
+# Cualquier owner/repo puede publicar los metadatos; elige los transportes por repo.
+sources = [
+  { repo = "alex47exe/OST",                    via = ["gh-proxy", "gh-raw"] },
+  { repo = "matheeshapathirana/OpenSteamTool", via = ["gh-raw"] },
+  { repo = "someuser/mirror",                  via = ["jsdelivr"] },
+  "https://mirror.example/{channel}/{component}/{sha256}.toml",
+]
+
+# Fuentes distintas por canal, si las quieres:
+[remote.pattern]
+sources = [{ repo = "alex47exe/OST", via = ["gh-raw", "jsdelivr"] }]
+
+[remote.ipc]
+sources = [{ repo = "someuser/ipc-only", branch = "main", path = "{channel}/{component}/{sha256}.toml", via = ["gh-raw"] }]
 ```
+
+Transportes: `gh-raw` (`raw.githubusercontent.com/{repo}/{branch}/{path}`), `gh-proxy` (la misma URL tras `gh-proxy.com`), `jsdelivr` (`cdn.jsdelivr.net/gh/{repo}@{branch}/{path}`). `branch` por defecto es `{channel}` (una rama por canal, como hacen este repositorio y el fork) y `path` es `{component}/{sha256}.toml`; el rastreador necesita `branch = "main"` y el prefijo `{channel}/` en `path`.
+
+Sin `sources` se mantiene la cadena integrada: este repositorio (gh-proxy y luego directo), jsDelivr, el fork mantenido y el rastreador original. `order` sigue intercambiando las dos primeras de esa cadena, y el heredado `url_template` se sigue aceptando como espejo único cuando no aplica ningún `sources`.
+
+El empaquetador de releases acepta especificaciones de repositorio en el mismo espíritu: `tools\bundle_baselines.ps1 -PatternSources "alex47exe/OST@pattern,huanyuejue/steam-monitor@main:pattern"`, clonando lo que no esté ya en disco.
 
 ## Registro y solución de problemas
 

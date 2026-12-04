@@ -1,7 +1,10 @@
 #pragma once
 
+#include "Utils/SteamMetadata/MetadataSources.h"
+
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace Config {
@@ -51,6 +54,9 @@ namespace Config {
     std::string GetDataDir();
     std::vector<std::string> GetLuaPaths();
     std::string GetRemoteUrlTemplate();
+    // [remote] sources — ordered list for `channel` ("pattern"/"ipc"), with the
+    // per-channel override applied; empty means the built-in chain.
+    std::vector<MetadataSources::Source> GetRemoteSources(std::string_view channel);
     bool GetRemoteAutoDerive();
     std::string GetRemoteOrder();
     InjectionSettings GetInjectionSettings();
@@ -89,6 +95,13 @@ namespace Config {
     // Default: gh-proxy mirror first, GitHub direct connection as fallback; set "github-first" to swap the order;
     // the legacy value "jsdelivr-first" is still accepted and means gh-proxy-first
     inline std::string remoteOrder = "gh-proxy-first";
+    // Ordered metadata sources. Each entry is a built-in name (gh-proxy,
+    // github-raw, jsdelivr, fork, upstream), a full URL template, or a repo spec
+    // ({ repo = "owner/name", via = [...] }). Empty keeps the built-in chain.
+    inline std::vector<MetadataSources::Source> remoteSources;
+    // Per-channel overrides ([remote.pattern] / [remote.ipc]); empty inherits remoteSources.
+    inline std::vector<MetadataSources::Source> remotePatternSources;
+    inline std::vector<MetadataSources::Source> remoteIpcSources;
     // Derive patterns/IPC metadata locally when nothing is published for the installed build.
     inline bool remoteAutoDerive = true;
 

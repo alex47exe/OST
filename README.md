@@ -407,8 +407,11 @@ Localized examples with identical keys and values: [`opensteamtool.example.toml`
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
-| `url_template` | string | unset | Custom metadata mirror; must contain `{channel}`, `{component}` and `{sha256}` |
-| `order` | string | `"gh-proxy-first"` | `gh-proxy-first`, `github-first`, or the legacy alias `jsdelivr-first` (= `gh-proxy-first`) |
+| `sources` | array | `[]` | Ordered metadata sources, replacing the built-in chain. Each entry is a built-in name (`gh-proxy`, `github-raw`, `jsdelivr`, `fork`, `upstream`), a URL template with `{channel}`, `{component}` and `{sha256}`, or a repo table: `{ repo = "owner/name", via = ["gh-proxy", "gh-raw", "jsdelivr"], branch = "{channel}", path = "{component}/{sha256}.toml" }`. `via` defaults to `["gh-proxy", "gh-raw"]`; unknown transports/names are ignored with a warning |
+| `pattern.sources` | array | `[]` | `[remote.pattern]` — sources for the `pattern` channel only; overrides `sources` for it |
+| `ipc.sources` | array | `[]` | `[remote.ipc]` — sources for the `ipc` channel only; overrides `sources` for it |
+| `url_template` | string | unset | Legacy single mirror; must contain `{channel}`, `{component}` and `{sha256}`. Used only when no `sources` apply — if it lacks the placeholders the built-in chain is used instead of disabling remote fetch |
+| `order` | string | `"gh-proxy-first"` | Only shapes the **built-in** chain: `gh-proxy-first`, `github-first`, or the legacy alias `jsdelivr-first` (= `gh-proxy-first`). Ignored when `sources` is set |
 | `auto_derive` | bool | `true` | Derive missing pattern/IPC metadata locally from cached earlier builds and a built-in baseline; every derived value is validated against the loaded DLL |
 
 ## Steam version compatibility
@@ -424,7 +427,7 @@ Lookup order (first launch after a Steam update, when the cache is cold):
 5. **Original tracker** — `huanyuejue/steam-monitor` (`main/{channel}/{component}/{sha256}.toml`).
 6. **Local derivation** — when no source has the build, pattern and IPC metadata are derived from cached earlier builds plus a built-in baseline, validated against the loaded DLL and written to the cache. Derived files are re-checked against the mirrors on each launch, so a published copy replaces them. Disable with `[remote] auto_derive = false`.
 
-The release packages ship the newest eight published builds of each component inside `opensteamtool\pattern\steamclient`, `opensteamtool\pattern\steamui` and `opensteamtool\ipc\steamclient` — the cache layout itself, stamped with each build's publish time so the loader treats the newest one as "the previous build". Copying that folder into the data root means even a fresh install, or one whose cache holds nothing but the current build, derives from real recent builds instead of the built-in list alone. Existing cache entries are never overwritten, and the shipped files age out on their own as newer builds are cached.
+The release packages ship the newest eight published builds of each component inside `opensteamtool\pattern\steamclient`, `opensteamtool\pattern\steamui` and `opensteamtool\ipc\steamclient` — the cache layout itself, stamped with each build's publish time so the loader treats the newest one as "the previous build". The packager merges this repository, the maintained fork and the original tracker in that order before taking the newest eight, so builds only one lineage has are covered too. Copying that folder into the data root means even a fresh install, or one whose cache holds nothing but the current build, derives from real recent builds instead of the built-in list alone. Existing cache entries are never overwritten, and the shipped files age out on their own as newer builds are cached.
 
 Everything down the chain works the same way: up to eight cached builds per component are parsed, signatures are carried forward from all of them, the newest one supplies the expected RVA deltas, and a name that exists in no baseline at all is reported rather than guessed.
 
@@ -434,16 +437,33 @@ Only when every mirror returns **HTTP 404** is the descriptor considered unpubli
 
 You can also place a descriptor manually in the cache directory as `<sha256>.toml`. On a cache miss a few short outbound HTTPS requests are made (one per mirror until one succeeds, about 10 KB each) on a worker thread, so Steam's loader is never blocked. Each request is capped at 5 seconds, and when WinHTTP fails or stalls the same URL is retried through the system `curl` before the next mirror is tried, because WinHTTP connection setup alone can take several seconds on some machines.
 
-### Using a different mirror
+### Using different mirrors
 
-A custom `[remote] url_template` replaces the built-in mirrors and must include `{channel}`, `{component}` and `{sha256}`. Channels currently used are `pattern` and `ipc`.
+`[remote] sources` is an ordered list and replaces the built-in chain. Each entry is a built-in name, a full URL template containing `{channel}`, `{component}` and `{sha256}`, or a repo table that expands to one URL per transport. The first source that answers wins; a 404 moves to the next.
 
 ```toml
 [remote]
-# "gh-proxy-first" (default), "github-first", or legacy "jsdelivr-first".
-# order = "gh-proxy-first"
-url_template = "https://your.server/{channel}/{component}/{sha256}.toml"
+# Any owner/repo can publish the metadata; pick the transports per repo.
+sources = [
+  { repo = "alex47exe/OST",                    via = ["gh-proxy", "gh-raw"] },
+  { repo = "matheeshapathirana/OpenSteamTool", via = ["gh-raw"] },
+  { repo = "someuser/mirror",                  via = ["jsdelivr"] },
+  "https://mirror.example/{channel}/{component}/{sha256}.toml",
+]
+
+# Different sources per channel, if you want them:
+[remote.pattern]
+sources = [{ repo = "alex47exe/OST", via = ["gh-raw", "jsdelivr"] }]
+
+[remote.ipc]
+sources = [{ repo = "someuser/ipc-only", branch = "main", path = "{channel}/{component}/{sha256}.toml", via = ["gh-raw"] }]
 ```
+
+Transports: `gh-raw` (`raw.githubusercontent.com/{repo}/{branch}/{path}`), `gh-proxy` (the same URL behind `gh-proxy.com`), `jsdelivr` (`cdn.jsdelivr.net/gh/{repo}@{branch}/{path}`). `branch` defaults to `{channel}` (a branch per channel, as this repository and the fork do) and `path` to `{component}/{sha256}.toml`; the tracker needs `branch = "main"` plus a `{channel}/` prefix in `path`.
+
+Leaving `sources` unset keeps the built-in chain: this repository (gh-proxy, then raw), jsDelivr, the maintained fork, the original tracker. `order` still flips the first two of that chain, and the legacy `url_template` is still honoured as a single-source override when no `sources` apply.
+
+The release packager accepts repo specs in the same spirit — `tools\bundle_baselines.ps1 -PatternSources "alex47exe/OST@pattern,huanyuejue/steam-monitor@main:pattern"` — cloning what is not already on disk.
 
 ## Logging and troubleshooting
 

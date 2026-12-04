@@ -407,8 +407,11 @@ Denuvo 识别依次尝试：入口点特征、段内 `DENUVO` 字样，最后回
 
 | 键 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
-| `url_template` | string | 未设置 | 自定义元数据镜像，必须包含 `{channel}`、`{component}` 与 `{sha256}` |
-| `order` | string | `"gh-proxy-first"` | `gh-proxy-first`、`github-first`，或旧名 `jsdelivr-first`（等同 `gh-proxy-first`） |
+| `sources` | 数组 | `[]` | 有序的元数据来源，替换内置链。每项可以是内置名（`gh-proxy`、`github-raw`、`jsdelivr`、`fork`、`upstream`）、包含 `{channel}`、`{component}` 与 `{sha256}` 的 URL 模板，或仓库表：`{ repo = "owner/name", via = ["gh-proxy", "gh-raw", "jsdelivr"], branch = "{channel}", path = "{component}/{sha256}.toml" }`。`via` 默认为 `["gh-proxy", "gh-raw"]`；未知传输方式或名字会被忽略并告警 |
+| `pattern.sources` | 数组 | `[]` | `[remote.pattern]` — 仅用于 `pattern` 通道的来源，覆盖该通道的 `sources` |
+| `ipc.sources` | 数组 | `[]` | `[remote.ipc]` — 仅用于 `ipc` 通道的来源，覆盖该通道的 `sources` |
+| `url_template` | string | 未设置 | 旧的单镜像写法，必须包含 `{channel}`、`{component}` 与 `{sha256}`。仅在没有任何 `sources` 生效时使用；缺少占位符时回退到内置链，而不是关闭远端下载 |
+| `order` | string | `"gh-proxy-first"` | 仅影响**内置**链：`gh-proxy-first`、`github-first`，或旧名 `jsdelivr-first`（等同 `gh-proxy-first`）。设置 `sources` 时忽略 |
 | `auto_derive` | bool | `true` | 无已发布元数据时，基于缓存的旧版本与内置基线在本地推导 pattern/IPC 元数据；每个推导值都会针对已加载的 DLL 校验 |
 
 ## Steam 版本兼容性
@@ -424,7 +427,7 @@ OpenSteamTool 不再内置字节特征签名。每次启动时它会计算 `stea
 5. **原始跟踪器** — `huanyuejue/steam-monitor`（`main/{channel}/{component}/{sha256}.toml`）。
 6. **本地推导** — 所有来源都没有该构建时，会基于缓存的旧版本加内置基线推导 pattern 与 IPC 元数据，针对已加载的 DLL 校验后写入缓存。推导出的文件每次启动都会重新向镜像确认，一旦上游发布就会被替换。可用 `[remote] auto_derive = false` 关闭。
 
-发布包会在 `opensteamtool\pattern\steamclient`、`opensteamtool\pattern\steamui` 和 `opensteamtool\ipc\steamclient` 中附带各组件最近八次已发布的构建——正是缓存本身的布局，并按各构建的发布时间设置文件时间，加载器因此会认定最新那份为“上一版本”。把该目录复制进数据根目录后，即便是全新安装，或缓存里只有当前这一份构建，也能基于真实的近期构建推导，而不是只靠内置列表。缓存中已有的文件永远不会被覆盖，随包文件也会随着新构建入缓存自然过期。
+发布包会在 `opensteamtool\pattern\steamclient`、`opensteamtool\pattern\steamui` 和 `opensteamtool\ipc\steamclient` 中附带各组件最近八次已发布的构建——正是缓存本身的布局，并按各构建的发布时间设置文件时间，加载器因此会认定最新那份为“上一版本”。打包器会按顺序合并本仓库、维护分支与原始采集仓库的数据后再取最近八次，因此只有某一支系发布过的构建也能覆盖到。把该目录复制进数据根目录后，即便是全新安装，或缓存里只有当前这一份构建，也能基于真实的近期构建推导，而不是只靠内置列表。缓存中已有的文件永远不会被覆盖，随包文件也会随着新构建入缓存自然过期。
 
 链条下游的行为完全一致：每个组件最多解析八份缓存构建，签名取自所有这些版本，最新一份提供期望的 RVA 偏移，任何在所有基线中都不存在的名字会被报告而不是猜测。
 
@@ -436,14 +439,31 @@ OpenSteamTool 不再内置字节特征签名。每次启动时它会计算 `stea
 
 ### 使用不同的镜像
 
-自定义 `[remote] url_template` 会替换内置镜像，且必须包含 `{channel}`、`{component}` 与 `{sha256}`。当前使用的通道是 `pattern` 与 `ipc`。
+`[remote] sources` 是一个有序列表，会替换内置链。每项可以是内置名、包含 `{channel}`、`{component}` 与 `{sha256}` 的 URL 模板，或按传输方式展开的仓库表。先响应的来源优先；404 则换下一个。
 
 ```toml
 [remote]
-# "gh-proxy-first"（默认）、"github-first"，或旧名 "jsdelivr-first"。
-# order = "gh-proxy-first"
-url_template = "https://your.server/{channel}/{component}/{sha256}.toml"
+# 任何 owner/repo 都可以发布元数据，每个仓库可单独选择传输方式。
+sources = [
+  { repo = "alex47exe/OST",                    via = ["gh-proxy", "gh-raw"] },
+  { repo = "matheeshapathirana/OpenSteamTool", via = ["gh-raw"] },
+  { repo = "someuser/mirror",                  via = ["jsdelivr"] },
+  "https://mirror.example/{channel}/{component}/{sha256}.toml",
+]
+
+# 也可以按通道分别配置：
+[remote.pattern]
+sources = [{ repo = "alex47exe/OST", via = ["gh-raw", "jsdelivr"] }]
+
+[remote.ipc]
+sources = [{ repo = "someuser/ipc-only", branch = "main", path = "{channel}/{component}/{sha256}.toml", via = ["gh-raw"] }]
 ```
+
+传输方式：`gh-raw`（`raw.githubusercontent.com/{repo}/{branch}/{path}`）、`gh-proxy`（同样的 URL 走 `gh-proxy.com`）、`jsdelivr`（`cdn.jsdelivr.net/gh/{repo}@{branch}/{path}`）。`branch` 默认 `{channel}`（本仓库与维护分支都是每通道一个分支），`path` 默认 `{component}/{sha256}.toml`；原始采集仓库需要 `branch = "main"` 并在 `path` 前加 `{channel}/`。
+
+不设置 `sources` 时保持内置链：本仓库（gh-proxy，然后直连）、jsDelivr、维护分支、原始采集仓库。`order` 仍然用于交换该链的前两项；旧的 `url_template` 在没有任何 `sources` 生效时仍作为单来源覆盖。
+
+发布打包器同样接受仓库写法：`tools\bundle_baselines.ps1 -PatternSources "alex47exe/OST@pattern,huanyuejue/steam-monitor@main:pattern"`，磁盘上没有的会自动克隆。
 
 ## 日志与故障排查
 

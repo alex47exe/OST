@@ -142,13 +142,37 @@ enabled = false
 # library = "cloud_redirect.dll"
 
 [remote]
-# Espejo de metadatos opcional. Si se deja sin definir, se usa la cadena integrada:
+# Fuentes de metadatos opcionales. Si se deja sin definir, se usa la cadena integrada:
 # las ramas `pattern` e `ipc` de este repositorio (gh-proxy / GitHub raw), el espejo
 # jsDelivr, el fork mantenido y, por último, el rastreador steam-monitor original.
-# Un espejo personalizado reemplaza las fuentes remotas integradas y debe incluir los tres
-# marcadores: {channel}, {component} y {sha256}.
 #
-# Orden de espejos integrado (predeterminado: gh-proxy-first).
+# sources es una lista ordenada que reemplaza esa cadena. Cada entrada es un nombre
+# integrado o una plantilla de URL completa con los tres marcadores {channel},
+# {component} y {sha256}. Las entradas desconocidas se ignoran con un aviso, los
+# duplicados se colapsan y gana la primera fuente que responde.
+#   "gh-proxy"    → este repositorio mediante gh-proxy.com
+#   "github-raw"  → este repositorio, GitHub raw directo
+#   "jsdelivr"    → espejo jsDelivr de este repositorio
+#   "fork"        → matheeshapathirana/OpenSteamTool
+#   "upstream"    → huanyuejue/steam-monitor (rastreador original)
+#
+# Cualquier owner/repo puede publicar los metadatos; elige los transportes por repo.
+# Transportes: gh-raw, gh-proxy, jsdelivr (por defecto ["gh-proxy", "gh-raw"]).
+# branch por defecto es {channel}, path es {component}/{sha256}.toml.
+# sources = [
+#   { repo = "alex47exe/OST",                    via = ["gh-proxy", "gh-raw"] },
+#   { repo = "matheeshapathirana/OpenSteamTool", via = ["gh-raw"] },
+#   { repo = "someuser/mirror",                  via = ["jsdelivr"] },
+#   "https://mirror.example/{channel}/{component}/{sha256}.toml",
+# ]
+#
+# Anulaciones por canal (opcional):
+# [remote.pattern]
+# sources = [{ repo = "alex47exe/OST", via = ["gh-raw", "jsdelivr"] }]
+# [remote.ipc]
+# sources = [{ repo = "someuser/ipc-only", branch = "main", path = "{channel}/{component}/{sha256}.toml", via = ["gh-raw"] }]
+#
+# Orden de la cadena integrada (predeterminado: gh-proxy-first). Se ignora si sources está definido.
 #   "gh-proxy-first" → probar gh-proxy primero y recurrir a GitHub raw
 #   "github-first"   → probar GitHub raw primero y recurrir a gh-proxy
 #   "jsdelivr-first" → alias heredado, igual que gh-proxy-first
@@ -159,5 +183,5 @@ enabled = false
 # integrada, validada contra la DLL).
 # auto_derive = true
 #
+# Espejo único heredado, solo se usa cuando sources no está definido:
 # url_template = "https://your.server/{channel}/{component}/{sha256}.toml"
-# url_template = "https://fast.jsdelivr.net/gh/huanyuejue/steam-monitor@main/{channel}/{component}/{sha256}.toml"

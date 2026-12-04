@@ -141,13 +141,37 @@ enabled = false
 # library = "cloud_redirect.dll"
 
 [remote]
-# Optional metadata mirror. Leave unset to use the built-in chain: the `pattern`
+# Optional metadata sources. Leave unset to use the built-in chain: the `pattern`
 # and `ipc` branches of this repository (gh-proxy / GitHub raw), the jsDelivr
 # mirror, the maintained fork, then the original steam-monitor tracker.
-# A custom mirror replaces the built-in remote sources and must include all
-# three placeholders: {channel}, {component}, and {sha256}.
 #
-# Built-in mirror order (default: gh-proxy-first).
+# sources is an ordered list and replaces that chain. Each entry is either a
+# built-in name or a full URL template with all three placeholders
+# {channel}, {component} and {sha256}. Unknown entries are ignored with a
+# warning; duplicates are collapsed; the first source that answers wins.
+#   "gh-proxy"    → this repository through gh-proxy.com
+#   "github-raw"  → this repository, GitHub raw direct
+#   "jsdelivr"    → jsDelivr mirror of this repository
+#   "fork"        → matheeshapathirana/OpenSteamTool
+#   "upstream"    → huanyuejue/steam-monitor (original tracker)
+#
+# Any owner/repo can publish the metadata; pick the transports per repo.
+# Transports: gh-raw, gh-proxy, jsdelivr (default: ["gh-proxy", "gh-raw"]).
+# branch defaults to {channel}, path to {component}/{sha256}.toml.
+# sources = [
+#   { repo = "alex47exe/OST",                    via = ["gh-proxy", "gh-raw"] },
+#   { repo = "matheeshapathirana/OpenSteamTool", via = ["gh-raw"] },
+#   { repo = "someuser/mirror",                  via = ["jsdelivr"] },
+#   "https://mirror.example/{channel}/{component}/{sha256}.toml",
+# ]
+#
+# Per-channel overrides (optional):
+# [remote.pattern]
+# sources = [{ repo = "alex47exe/OST", via = ["gh-raw", "jsdelivr"] }]
+# [remote.ipc]
+# sources = [{ repo = "someuser/ipc-only", branch = "main", path = "{channel}/{component}/{sha256}.toml", via = ["gh-raw"] }]
+#
+# Built-in chain order (default: gh-proxy-first). Ignored when sources is set.
 #   "gh-proxy-first" → try gh-proxy first, fall back to GitHub raw
 #   "github-first"   → try GitHub raw first, fall back to gh-proxy
 #   "jsdelivr-first" → legacy alias, same as gh-proxy-first
@@ -157,5 +181,5 @@ enabled = false
 # build (cached earlier builds + a built-in baseline, validated against the DLL).
 # auto_derive = true
 #
+# Legacy single mirror, only used when sources is unset:
 # url_template = "https://your.server/{channel}/{component}/{sha256}.toml"
-# url_template = "https://fast.jsdelivr.net/gh/huanyuejue/steam-monitor@main/{channel}/{component}/{sha256}.toml"
