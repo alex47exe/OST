@@ -1,0 +1,39 @@
+# Derived by the OpenSteamTool metadata workflow for steamui.dll sha256 b14ff6e7b5b28e64c18cbbd71a8e23cdbf0c6cf9fd4b35f5e1cdd792e3c9af21.
+# Entries were carried forward from earlier builds and checked against
+# function boundaries in this DLL. Not derived: CSteamUIAppControllerRunFrame, MarkAppChange, AddProtobufAsBinary.
+
+# derived: exact, consistent with neighbours
+[0x153479F0]
+name = "RepeatedFieldUint32_Add"
+rva = "0x7E7F50"
+sig = "48 89 74 24 10 48 89 7C 24 18 41 56 48 83 EC 20 8B 31 48 8B F9 8B 49 04 4C 8D 34 B5"
+
+# derived: exact, consistent with neighbours
+[0x3FC68546]
+name = "GetAppByID"
+rva = "0x6F5400"
+sig = "89 54 24 10 53 48 83 EC 40 48 8B 05 ?? ?? ?? ??"
+
+# derived: exact, consistent with neighbours
+[0xB030A061]
+name = "FillInAppOverview"
+rva = "0x6F2B00"
+sig = "48 89 54 24 10 48 89 4C 24 08 55 53 56 57 41 54 41 55 41 56 41 57 48 8D 6C 24 E1 48 81 EC B8 00 00 00"
+
+# derived: fuzzy near predicted 0x998CD0: 0 of 13 bytes changed, prologue +0
+[0xBDE16BD6]
+name = "LoadModuleWithPath"
+rva = "0x997550"
+sig = "48 89 5C 24 18 55 56 41 57 48 83 EC 40"
+
+# derived: exact, consistent with neighbours
+[0xD055D6C0]
+name = "ShouldShowAppInLibrary"
+rva = "0x6BF9B0"
+sig = "40 53 48 83 EC 20 48 8B 01 48 8B D9 FF 10 3D D6 0C 09 00"
+
+# derived: fuzzy (moved): 1 of 32 bytes changed
+[0xE22F74B4]
+name = "BuildCompleteAppOverviewChange"
+rva = "0x63C090"
+sig = "4C 89 44 24 18 48 89 54 24 10 48 89 4C 24 08 55 53 56 57 41 54 41 55 41 56 41 57 48 8D 6C 24 C8"
